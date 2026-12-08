@@ -43,7 +43,7 @@ type CatalogVideo = {
   board: string;
 };
 
-const roles: Role[] = ["student", "school", "admin"];
+const roles: Role[] = ["student", "school", "teacher", "admin"];
 
 function Logo({ small = false }: { small?: boolean }) {
   return (
@@ -358,8 +358,9 @@ function AuthPage() {
     }
   }
 
+  if (isRegister && role === "teacher") return <Navigate to="/login/teacher" replace />;
   const title = role === "admin" ? "Welcome back" : isRegister ? "Let's get you started" : "Welcome back";
-  const roleTitle = role === "admin" ? "Administrator" : role === "school" ? "School" : "Student";
+  const roleTitle = role === "admin" ? "Administrator" : role === "school" ? "School" : role === "teacher" ? "Teacher" : "Student";
   return <main className="auth-page">
     <div className="auth-top"><Logo /><Link to="/">Back to home <ArrowRight size={15} /></Link></div>
     <div className="auth-layout">
@@ -375,9 +376,9 @@ function AuthPage() {
         <h2>{title}</h2>
         <p className="auth-subtitle">{isRegister ? "Create your account to begin your learning journey." : "Sign in to pick up where you left off."}</p>
         <div className="role-tabs">
-          {roles.filter((item) => item !== "admin" || !isRegister).map((item) => (
+          {roles.filter((item) => item !== "admin" && (!isRegister || item !== "teacher") || !isRegister).map((item) => (
             <Link className={item === role ? "role-tab active" : "role-tab"} key={item} to={`${isRegister ? "/register" : "/login"}/${item}`}>
-              {item === "student" ? "Student" : item === "school" ? "School" : "Admin"}
+              {item === "student" ? "Student" : item === "school" ? "School" : item === "teacher" ? "Teacher" : "Admin"}
             </Link>
           ))}
         </div>
@@ -431,6 +432,7 @@ const navItems: Record<Role, DashboardItem[]> = {
     { label: "Overview", icon: <LayoutDashboard />, key: "overview" },
     { label: "Approvals", icon: <ShieldCheck />, key: "approvals" },
     { label: "Academic content", icon: <BookOpen />, key: "content" },
+    { label: "Video Management", icon: <Video />, key: "videos" },
     { label: "Assessments", icon: <CircleHelp />, key: "assessments" },
     { label: "Subscriptions", icon: <Sparkles />, key: "subscriptions" },
     { label: "Admin accounts", icon: <ShieldCheck />, key: "admins" },
@@ -446,6 +448,12 @@ const navItems: Record<Role, DashboardItem[]> = {
     { label: "Assessments", icon: <CircleHelp />, key: "assessments" },
     { label: "Student performance", icon: <ArrowUpRight />, key: "performance" },
     { label: "Subscription", icon: <Sparkles />, key: "subscription" },
+  ],
+  teacher: [
+    { label: "Overview", icon: <LayoutDashboard />, key: "overview" },
+    { label: "Assigned videos", icon: <Video />, key: "videos" },
+    { label: "Assessments", icon: <CircleHelp />, key: "assessments" },
+    { label: "Student progress", icon: <ArrowUpRight />, key: "performance" },
   ],
   student: [
     { label: "My learning", icon: <LayoutDashboard />, key: "overview" },
@@ -497,7 +505,7 @@ function DashboardPage() {
       </nav>
       <div className="sidebar-bottom">
         <div className="help-card"><span className="help-icon"><CircleHelp size={17} /></span><b>Need a hand?</b><p>We’re here to help you keep learning.</p><a href="mailto:hello@learnbeyondbooks.com">Get support <ArrowRight size={13} /></a></div>
-        <div className="profile-mini"><span className="user-avatar">{user.full_name.charAt(0).toUpperCase()}</span><div><b>{user.full_name}</b><small>{role === "admin" ? "Administrator" : role === "school" ? "School account" : "Student account"}</small></div><button onClick={logout} title="Sign out" aria-label="Sign out"><LogOut size={17} /></button></div>
+        <div className="profile-mini"><span className="user-avatar">{user.full_name.charAt(0).toUpperCase()}</span><div><b>{user.full_name}</b><small>{role === "admin" ? "Administrator" : role === "school" ? "School account" : role === "teacher" ? "Teacher account" : "Student account"}</small></div><button onClick={logout} title="Sign out" aria-label="Sign out"><LogOut size={17} /></button></div>
       </div>
     </aside>
     <div className="dashboard-main">
@@ -507,14 +515,16 @@ function DashboardPage() {
         <div className="dash-top-right"><span className="today-date">{new Intl.DateTimeFormat("en", { weekday: "short", month: "short", day: "numeric" }).format(new Date())}</span><span className="top-avatar">{user.full_name.charAt(0).toUpperCase()}</span></div>
       </header>
       <main className="dash-content">
+        {role === "student" && location.pathname.startsWith("/student/videos/") && <VideoPlayerPage />}
         {role === "admin" && active === "overview" && <AdminOverview onNavigate={setActive} />}
         {role === "admin" && active === "approvals" && <ApprovalPanel />}
         {role === "admin" && active === "content" && <ContentPanel />}
+        {role === "admin" && active === "videos" && <VideoManagementPanel />}
         {role === "admin" && active === "assessments" && <AdminAssessments />}
         {role === "admin" && active === "subscriptions" && <AdminSubscriptions />}
         {role === "admin" && active === "admins" && <AdminAccounts user={user} />}
         {role === "admin" && active === "enquiries" && <EnquiriesPanel />}
-        {role === "student" && active === "overview" && <StudentOverview user={user} onNavigate={setActive} />}
+        {role === "student" && active === "overview" && !location.pathname.startsWith("/student/videos/") && <StudentOverview user={user} onNavigate={setActive} />}
         {role === "school" && (active === "overview" || active === "school") && <SchoolOverview user={user} />}
         {role === "school" && active === "students" && <SchoolStudents />}
         {role === "school" && active === "teachers" && <SchoolTeachers />}
@@ -529,6 +539,10 @@ function DashboardPage() {
         {role === "student" && active === "progress" && <StudentProgress />}
         {role === "student" && active === "subscription" && <SubscriptionPage role="student" />}
         {role === "student" && active === "profile" && <ProfilePage user={user} />}
+        {role === "teacher" && active === "overview" && <TeacherOverview user={user} />}
+        {role === "teacher" && active === "videos" && <TeacherVideos />}
+        {role === "teacher" && active === "assessments" && <TeacherAssessments />}
+        {role === "teacher" && active === "performance" && <TeacherPerformance />}
       </main>
     </div>
   </div>;
@@ -618,6 +632,27 @@ function ApprovalPanel() {
 
 type Board = { id: number; name: string };
 type Subject = { id: number; name: string; board: string; class_level: number; is_published: boolean };
+
+function VideoManagementPanel() {
+  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api<{ subjects: Subject[] }>("/admin/catalog/subjects")
+      .then((result) => setSubjects(result.subjects))
+      .catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load video management."));
+  }, []);
+  return <>
+    <PageTitle
+      eyebrow="MEDIA LIBRARY"
+      title="Video Management"
+      description="Add lessons, assign them to class and subject, replace media, and control publication."
+    />
+    {error && <ErrorState message={error} />}
+    <ContentHierarchy subjects={subjects} />
+    <ManagedVideos subjects={subjects} />
+  </>;
+}
+
 function ContentPanel() {
   const [boards, setBoards] = useState<Board[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -669,8 +704,6 @@ function ContentPanel() {
         {subjects.length ? <div className="subject-list">{subjects.map((subject) => <div className="subject-row" key={subject.id}><span className="subject-symbol">{subject.name.slice(0, 1)}</span><div><b>{subject.name}</b><small>{subject.board} · Class {subject.class_level}</small></div><span className={`status-pill ${subject.is_published ? "status-approved" : "status-pending"}`}>{subject.is_published ? "Published" : "Draft"}</span></div>)}</div> : <EmptyState title="Your library starts here" message="Add a board and subject to begin organizing lessons." icon={<BookOpen />} />}
       </section>
     </div>
-    <ContentHierarchy subjects={subjects} />
-    <ManagedVideos subjects={subjects} />
     {showBoard && <Modal title="Add an education board" onClose={() => setShowBoard(false)}><form className="modal-form" onSubmit={createBoard}><label>Board name<input name="name" required minLength={2} placeholder="e.g. National Curriculum" /></label><div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setShowBoard(false)}>Cancel</button><button className="button button-primary" disabled={busy}>Create board</button></div></form></Modal>}
     {showSubject && <Modal title="Add a subject" onClose={() => setShowSubject(false)}><form className="modal-form" onSubmit={createSubject}><label>Education board<select name="boardId" required defaultValue=""><option value="" disabled>Select a board</option>{boards.map((board) => <option key={board.id} value={board.id}>{board.name}</option>)}</select></label><div className="form-row"><label>Class<select name="classLevel" required defaultValue=""><option value="" disabled>Select class</option>{Array.from({ length: 12 }, (_, i) => <option value={i + 1} key={i + 1}>Class {i + 1}</option>)}</select></label><label>Subject name<input name="name" required minLength={2} placeholder="e.g. Mathematics" /></label></div><label>Description<textarea name="description" rows={3} placeholder="A short overview of this subject" /></label><div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setShowSubject(false)}>Cancel</button><button className="button button-primary" disabled={busy}>Create subject</button></div></form></Modal>}
   </>;
@@ -752,16 +785,20 @@ function ContentHierarchy({ subjects }: { subjects: Subject[] }) {
     {subjectId && <form className="hierarchy-add-form" onSubmit={createChapter}><label>{subject ? `New chapter for ${subject.name}` : "New chapter"}<input name="title" required minLength={2} placeholder="e.g. Number patterns" /></label><button className="button button-outline button-small" disabled={busy}><Plus size={13} /> Add chapter</button></form>}
     {chapterId && <div className="hierarchy-topic-area"><div className="topic-list">{topics.map((item) => <button key={item.id} className="topic-chip" type="button" onClick={() => setVideoForm(true)}>{item.title}<Plus size={12} /></button>)}{!topics.length && <span className="muted">No topics in this chapter yet.</span>}</div><form className="hierarchy-add-form" onSubmit={createTopic}><label>{chapter ? `New topic for ${chapter.title}` : "New topic"}<input name="title" required minLength={2} placeholder="e.g. Multiplying fractions" /></label><button className="button button-outline button-small" disabled={busy}><Plus size={13} /> Add topic</button></form></div>}
     {topics.length > 0 && <button className="text-link hierarchy-video-link" onClick={() => setVideoForm(!videoForm)}><Plus size={13} /> Add lesson to this chapter</button>}
-    {videoForm && <form className="hierarchy-video-form" onSubmit={createVideo}><div className="form-row"><label>Topic<select name="topicId" required defaultValue=""><option value="" disabled>Select topic</option>{topics.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}</select></label><label>Video title<input name="title" required minLength={2} /></label></div><div className="form-row"><label>Upload video file<input name="video" type="file" accept="video/mp4,video/webm,video/ogg" /></label><label>Or video URL<input name="videoUrl" type="url" placeholder="https://..." /></label></div><div className="form-row"><label>Upload thumbnail<input name="thumbnail" type="file" accept="image/jpeg,image/png,image/webp" /></label><label>Or thumbnail URL<input name="thumbnailUrl" type="url" placeholder="Optional" /></label></div><div className="form-row"><label>Duration (seconds)<input name="durationSeconds" type="number" min="0" required defaultValue="0" /></label><label>Description<input name="description" placeholder="Optional lesson summary" /></label></div><label className="checkbox-label"><input type="checkbox" name="isPublished" /> Publish this video now</label><button className="button button-primary button-small" disabled={busy}>Save lesson <ArrowRight size={14} /></button></form>}
+    {videoForm && <form className="hierarchy-video-form" onSubmit={createVideo}><div className="form-row"><label>Topic<select name="topicId" required defaultValue=""><option value="" disabled>Select topic</option>{topics.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}</select></label><label>Video title<input name="title" required minLength={2} /></label></div><div className="form-row"><label>Upload video file<input name="video" type="file" accept="video/mp4,video/webm,video/ogg" /></label><label>Or video URL<input name="videoUrl" type="url" placeholder="https://..." /></label></div><div className="form-row"><label>Upload thumbnail<input name="thumbnail" type="file" accept="image/jpeg,image/png,image/webp" /></label><label>Or thumbnail URL<input name="thumbnailUrl" type="url" placeholder="Optional" /></label></div><div className="form-row"><label>Instructor name<input name="instructorName" placeholder="e.g. Ms. Sharma" /></label><label>Duration (seconds)<input name="durationSeconds" type="number" min="0" required defaultValue="0" /></label></div><label>Description<input name="description" placeholder="Optional lesson summary" /></label><label className="checkbox-label"><input type="checkbox" name="isPublished" /> Publish this video now</label><button className="button button-primary button-small" disabled={busy}>Save lesson <ArrowRight size={14} /></button></form>}
   </section>;
 }
 
 function ManagedVideos({ subjects }: { subjects: Subject[] }) {
-  const [videos, setVideos] = useState<Array<{ id: number; title: string; subject: string; class_level: number; board: string; chapter: string; topic: string; is_published: boolean; description: string; duration_seconds: number }>>([]);
+  const [videos, setVideos] = useState<Array<{ id: number; title: string; subject: string; class_level: number; board: string; chapter: string; topic: string; is_published: boolean; description: string; duration_seconds: number; instructor_name?: string; video_url?: string; thumbnail_url?: string }>>([]);
   const [topics, setTopics] = useState<Array<{ id: number; title: string }>>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<number | null>(null);
   const [editing, setEditing] = useState<(typeof videos)[number] | null>(null);
+  const [search, setSearch] = useState("");
+  const [subjectFilter, setSubjectFilter] = useState("");
+  const [classFilter, setClassFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
   const load = useCallback(() => api<{ videos: typeof videos }>("/admin/videos").then((r) => setVideos(r.videos)).catch((e) => setError(e.message)), []);
   useEffect(() => { load(); }, [load]);
   async function toggle(video: typeof videos[number]) {
@@ -793,13 +830,15 @@ function ManagedVideos({ subjects }: { subjects: Subject[] }) {
     setBusy(editing.id); setError("");
     try {
       const videoFile = data.get("video");
-      if (videoFile instanceof File && videoFile.size > 0) {
+      const thumbnailFile = data.get("thumbnail");
+      if ((videoFile instanceof File && videoFile.size > 0) || (thumbnailFile instanceof File && thumbnailFile.size > 0)) {
         await api(`/admin/videos/${editing.id}/upload`, { method: "POST", body: data });
       } else {
         await api(`/admin/videos/${editing.id}`, {
           method: "PATCH",
           body: JSON.stringify({
             topicId: data.get("topicId"), title: data.get("title"), description: data.get("description"),
+            instructorName: data.get("instructorName") || "",
             videoUrl: data.get("videoUrl") || undefined, thumbnailUrl: data.get("thumbnailUrl") || undefined,
             durationSeconds: data.get("durationSeconds"), isPublished: data.has("isPublished"),
           }),
@@ -816,7 +855,42 @@ function ManagedVideos({ subjects }: { subjects: Subject[] }) {
     catch (e) { setError(e instanceof Error ? e.message : "Could not delete lesson."); }
     finally { setBusy(null); }
   }
-  return <section className="dash-panel data-panel managed-videos-panel"><div className="managed-videos-heading"><div><h2>Video lessons</h2><p>{videos.length} lessons in the learning library.</p></div></div>{error && <div className="form-alert error-alert">{error}</div>}{videos.length ? <div className="table-scroll"><table><thead><tr><th>Lesson</th><th>Subject</th><th>Chapter / topic</th><th>Class</th><th>Status</th><th>Action</th></tr></thead><tbody>{videos.map((video) => <tr key={video.id}><td><b>{video.title}</b></td><td>{video.subject}</td><td>{video.chapter} / {video.topic}</td><td>{video.board} · {video.class_level}</td><td><span className={`status-pill ${video.is_published ? "status-approved" : "status-pending"}`}>{video.is_published ? "Published" : "Draft"}</span></td><td><div className="row-actions"><button className="button button-outline button-small" disabled={busy === video.id} onClick={() => edit(video)}>Edit</button><button className={video.is_published ? "reject-button" : "approve-button"} disabled={busy === video.id} onClick={() => toggle(video)}>{video.is_published ? "Unpublish" : "Publish"}</button><button className="reject-button" disabled={busy === video.id} onClick={() => remove(video)}>Delete</button></div></td></tr>)}</tbody></table></div> : <EmptyState title="No lessons added yet" message="Add lessons through the chapter and topic manager above." icon={<Video />} />}{editing && <Modal title="Edit video lesson" onClose={() => setEditing(null)}><form className="modal-form" onSubmit={saveEdit}><label>Topic<select name="topicId" required defaultValue={topics.find((item) => item.title === editing.topic)?.id || ""}>{topics.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}</select></label><label>Lesson title<input name="title" defaultValue={editing.title} required minLength={2} /></label><label>Description<textarea name="description" rows={3} defaultValue={editing.description} /></label><label>Replace video file<input type="file" name="video" accept="video/mp4,video/webm,video/ogg" /></label><label>Or update video URL<input name="videoUrl" type="url" /></label><label>Thumbnail URL<input name="thumbnailUrl" type="url" /></label><label>Duration (seconds)<input name="durationSeconds" type="number" min="0" defaultValue={editing.duration_seconds} /></label><label className="checkbox-label"><input type="checkbox" name="isPublished" defaultChecked={editing.is_published} /> Published</label><div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setEditing(null)}>Cancel</button><button className="button button-primary" disabled={busy === editing.id}>Save changes</button></div></form></Modal>}</section>;
+  const filteredVideos = videos.filter((video) =>
+    (!subjectFilter || video.subject === subjectFilter)
+    && (!classFilter || video.class_level === Number(classFilter))
+    && (statusFilter === "all" || (statusFilter === "published" ? video.is_published : !video.is_published))
+    && `${video.title} ${video.description} ${video.subject} ${video.board} ${video.topic}`.toLowerCase().includes(search.toLowerCase()),
+  );
+  const pageSize = 10;
+  const [page, setPage] = useState(1);
+  const pageCount = Math.max(1, Math.ceil(filteredVideos.length / pageSize));
+  const visibleVideos = filteredVideos.slice((page - 1) * pageSize, page * pageSize);
+  useEffect(() => { setPage(1); }, [search, subjectFilter, classFilter, statusFilter]);
+  return <section className="dash-panel data-panel managed-videos-panel">
+    <div className="managed-videos-heading"><div><h2>Video lessons</h2><p>{filteredVideos.length} of {videos.length} lessons.</p></div></div>
+    {error && <div className="form-alert error-alert">{error}</div>}
+    <div className="panel-controls">
+      <label className="table-search"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search videos" /></label>
+      <select value={subjectFilter} onChange={(event) => setSubjectFilter(event.target.value)}><option value="">All subjects</option>{Array.from(new Set(videos.map((video) => video.subject))).sort().map((subject) => <option key={subject} value={subject}>{subject}</option>)}</select>
+      <select value={classFilter} onChange={(event) => setClassFilter(event.target.value)}><option value="">All classes</option>{Array.from(new Set(videos.map((video) => video.class_level))).sort((a, b) => a - b).map((level) => <option key={level} value={level}>Class {level}</option>)}</select>
+      <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">All status</option><option value="published">Published</option><option value="draft">Draft</option></select>
+    </div>
+    {visibleVideos.length ? <div className="table-scroll"><table><thead><tr><th>Lesson</th><th>Subject</th><th>Chapter / topic</th><th>Class</th><th>Status</th><th>Action</th></tr></thead><tbody>{visibleVideos.map((video) => <tr key={video.id}><td><b>{video.title}</b></td><td>{video.subject}</td><td>{video.chapter} / {video.topic}</td><td>{video.board} · {video.class_level}</td><td><span className={`status-pill ${video.is_published ? "status-approved" : "status-pending"}`}>{video.is_published ? "Published" : "Draft"}</span></td><td><div className="row-actions"><button className="button button-outline button-small" disabled={busy === video.id} onClick={() => edit(video)}>Edit</button><button className={video.is_published ? "reject-button" : "approve-button"} disabled={busy === video.id} onClick={() => toggle(video)}>{video.is_published ? "Unpublish" : "Publish"}</button><button className="reject-button" disabled={busy === video.id} onClick={() => remove(video)}>Delete</button></div></td></tr>)}</tbody></table></div> : <EmptyState title="No matching videos" message="Try another search or filter." icon={<Video />} />}
+    {filteredVideos.length > pageSize && <div className="pagination-row"><button className="button button-outline button-small" disabled={page === 1} onClick={() => setPage((current) => current - 1)}>Previous</button><span>Page {page} of {pageCount}</span><button className="button button-outline button-small" disabled={page === pageCount} onClick={() => setPage((current) => current + 1)}>Next</button></div>}
+    {editing && <Modal title="Edit video lesson" onClose={() => setEditing(null)}><form className="modal-form" onSubmit={saveEdit}>
+      <label>Topic<select name="topicId" required defaultValue={topics.find((item) => item.title === editing.topic)?.id || ""}>{topics.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}</select></label>
+      <label>Lesson title<input name="title" defaultValue={editing.title} required minLength={2} /></label>
+      <label>Instructor name<input name="instructorName" defaultValue={editing.instructor_name || ""} /></label>
+      <label>Description<textarea name="description" rows={3} defaultValue={editing.description} /></label>
+      <label>Replace uploaded video<input type="file" name="video" accept="video/mp4,video/webm,video/ogg" /></label>
+      <label>Or update video URL<input name="videoUrl" type="url" defaultValue={editing.video_url?.startsWith("/api/") ? "" : editing.video_url || ""} /></label>
+      <label>Replace uploaded thumbnail<input type="file" name="thumbnail" accept="image/jpeg,image/png,image/webp" /></label>
+      <label>Or update thumbnail URL<input name="thumbnailUrl" type="url" defaultValue={editing.thumbnail_url?.startsWith("/api/") ? "" : editing.thumbnail_url || ""} /></label>
+      <label>Duration (seconds)<input name="durationSeconds" type="number" min="0" defaultValue={editing.duration_seconds} /></label>
+      <label className="checkbox-label"><input type="checkbox" name="isPublished" defaultChecked={editing.is_published} /> Published</label>
+      <div className="modal-actions"><button type="button" className="button button-outline" onClick={() => setEditing(null)}>Cancel</button><button className="button button-primary" disabled={busy === editing.id}>Save changes</button></div>
+    </form></Modal>}
+  </section>;
 }
 
 function EnquiriesPanel() {
@@ -830,6 +904,43 @@ function EnquiriesPanel() {
       {enquiries.length ? <div className="enquiry-list">{enquiries.map((item) => <article key={item.id} className="enquiry-item"><div className="enquiry-item-top"><div><b>{item.name}</b><span>{item.organization || "Individual enquiry"}</span></div><small>{new Date(item.created_at).toLocaleDateString()}</small></div><a href={`mailto:${item.email}`}>{item.email}</a><p>{item.message}</p></article>)}</div> : !error && <EmptyState title="No enquiries yet" message="New messages from schools and families will appear here." icon={<CircleHelp />} />}
     </section>
   </>;
+}
+
+function TeacherOverview({ user }: { user: User }) {
+  const [data, setData] = useState<Record<string, unknown> | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => { api<Record<string, unknown>>("/teacher/overview").then(setData).catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load overview")); }, []);
+  if (error) return <ErrorState message={error} />;
+  const profile = data?.profile as { subject?: string; board?: string; students?: number; principal_name?: string } | undefined;
+  return <>
+    <PageTitle eyebrow="TEACHER WORKSPACE" title={`Welcome, ${user.full_name.split(" ")[0]}.`} description="View your subject resources and monitor authorized student learning." />
+    <div className="metric-grid student-metrics">
+      <MetricCard metric={{ label: "Assigned subject", value: profile?.subject || "—", icon: <BookOpen />, tone: "purple", trend: profile?.board || "Board not set" }} />
+      <MetricCard metric={{ label: "School students", value: String(profile?.students ?? 0), icon: <Users />, tone: "blue", trend: "In your school" }} />
+      <MetricCard metric={{ label: "School", value: profile?.principal_name || "School account", icon: <GraduationCap />, tone: "green", trend: "Authorized school workspace" }} />
+    </div>
+  </>;
+}
+
+function TeacherVideos() {
+  const [videos, setVideos] = useState<Array<CatalogVideo & { instructor_name?: string; chapter?: string }>>([]);
+  const [error, setError] = useState("");
+  useEffect(() => { api<{ videos: typeof videos }>("/teacher/videos").then((result) => setVideos(result.videos)).catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load videos")); }, []);
+  return <><PageTitle eyebrow="YOUR SUBJECT" title="Assigned videos" description="Published lessons available for your subject and board." />{error && <ErrorState message={error} />}{videos.length ? <div className="video-grid dashboard-videos">{videos.map((video, index) => <article className="preview-card" key={video.id}><div className={`preview-image preview-${index % 3}`} style={video.thumbnail_url ? { backgroundImage: `url("${video.thumbnail_url}")` } : undefined}><span className="preview-play"><Play size={15} fill="currentColor" /></span><span className="preview-time">{formatDuration(video.duration_seconds)}</span></div><div className="preview-meta"><span>{video.subject}</span><span>Class {video.class_level}</span></div><h3>{video.title}</h3><p>{video.description}</p></article>)}</div> : !error && <EmptyState title="No assigned videos" message="Published lessons for your assigned subject will appear here." icon={<Video />} />}</>;
+}
+
+function TeacherAssessments() {
+  const [assessments, setAssessments] = useState<Array<{ id: number; title: string; subject: string; class_level: number; duration_minutes: number; question_count: number; is_published: boolean }>>([]);
+  const [error, setError] = useState("");
+  useEffect(() => { api<{ assessments: typeof assessments }>("/teacher/assessments").then((result) => setAssessments(result.assessments)).catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load assessments")); }, []);
+  return <><PageTitle eyebrow="ASSESSMENT WORKSPACE" title="Assessments" description="Review tests available for your assigned subject." />{error && <ErrorState message={error} />}{assessments.length ? <div className="assessment-grid">{assessments.map((item) => <article className="assessment-card" key={item.id}><span className="assessment-icon"><CircleHelp size={21} /></span><span className="assessment-subject">{item.subject} · Class {item.class_level}</span><h3>{item.title}</h3><div className="assessment-meta"><span><Clock3 size={14} /> {item.duration_minutes} min</span><span>{item.question_count} questions</span></div><span className={`status-pill ${item.is_published ? "status-approved" : "status-pending"}`}>{item.is_published ? "Published" : "Draft"}</span></article>)}</div> : !error && <EmptyState title="No assessments" message="Assessments for your assigned subject will appear here." icon={<CircleHelp />} />}</>;
+}
+
+function TeacherPerformance() {
+  const [students, setStudents] = useState<Array<{ id: number; full_name: string; class_label: string; attempts: number; average_percentage: number }>>([]);
+  const [error, setError] = useState("");
+  useEffect(() => { api<{ students: typeof students }>("/teacher/performance").then((result) => setStudents(result.students)).catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load performance")); }, []);
+  return <><PageTitle eyebrow="STUDENT LEARNING" title="Student progress" description="Authorized performance reporting for students in your school." />{error && <ErrorState message={error} />}<section className="dash-panel data-panel">{students.length ? <div className="table-scroll"><table><thead><tr><th>Student</th><th>Class</th><th>Attempts</th><th>Average</th></tr></thead><tbody>{students.map((student) => <tr key={student.id}><td><b>{student.full_name}</b></td><td>{student.class_label}</td><td>{student.attempts}</td><td>{student.average_percentage}%</td></tr>)}</tbody></table></div> : !error && <EmptyState title="No student results" message="Completed assessments will appear here." icon={<ArrowUpRight />} />}</section></>;
 }
 
 function StudentOverview({ user, onNavigate }: { user: User; onNavigate: (tab: string) => void }) {
@@ -876,26 +987,82 @@ function SchoolLibraryPanel() {
 }
 
 function StudentVideos({ role = "student" }: { role?: "student" | "school" }) {
+  const navigate = useNavigate();
   const [videos, setVideos] = useState<Array<CatalogVideo & { video_url?: string; chapter?: string; topic?: string; last_position_seconds?: number; completed?: boolean }>>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   useEffect(() => {
     api<{ videos: typeof videos }>(`/${role}/videos`).then((r) => setVideos(r.videos)).catch((e) => setError(e.message)).finally(() => setLoading(false));
   }, [role]);
-  async function saveProgress(videoId: number, positionSeconds: number, completed: boolean) {
-    try {
-      await api(`/student/videos/${videoId}/progress`, {
-        method: "POST",
-        body: JSON.stringify({ positionSeconds: Math.floor(positionSeconds), completed }),
-      });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not save lesson progress.");
-    }
-  }
   return <>
     <PageTitle eyebrow="YOUR CLASS LIBRARY" title="Video lessons" description="Find a clear explanation, follow your curiosity and keep learning at your own pace." />
     {error && <div className="subscription-callout"><span className="callout-icon"><ShieldCheck size={20} /></span><div><b>Unlock your learning library</b><p>{error}</p></div><Link to={`/${role}?tab=subscription`} className="text-link">Subscription details <ArrowRight size={14} /></Link></div>}
-    {loading ? <div className="screen-loading"><div className="loader" />Loading lessons...</div> : !error && videos.length ? <div className="video-grid dashboard-videos">{videos.map((video, index) => <article className="preview-card" key={video.id}><div className={`preview-image preview-${index % 3}`} style={video.thumbnail_url ? { backgroundImage: `url("${video.thumbnail_url}")` } : undefined}><span className="preview-play"><Play size={15} fill="currentColor" /></span><span className="preview-time">{formatDuration(video.duration_seconds)}</span></div><div className="preview-meta"><span>{video.subject}</span><span>{video.completed ? "Completed" : video.chapter}</span></div><h3>{video.title}</h3><p>{video.description}</p>{video.video_url && <video className="lesson-player" controls preload="none" src={video.video_url} onLoadedMetadata={(event) => { if (role === "student" && video.last_position_seconds) event.currentTarget.currentTime = video.last_position_seconds; }} onPause={(event) => { if (role === "student" && !event.currentTarget.ended) void saveProgress(video.id, event.currentTarget.currentTime, false); }} onEnded={(event) => { if (role === "student") void saveProgress(video.id, event.currentTarget.currentTime, true); }} />}</article>)}</div> : !error && <EmptyState title="Your lesson library is getting ready" message="Published lessons for your class will appear here when available." icon={<Video />} />}
+    {loading ? <div className="screen-loading"><div className="loader" />Loading lessons...</div> : !error && videos.length ? <div className="video-grid dashboard-videos">{videos.map((video, index) => <article className="preview-card" key={video.id}><div className={`preview-image preview-${index % 3}`} style={video.thumbnail_url ? { backgroundImage: `url("${video.thumbnail_url}")` } : undefined}><span className="preview-play"><Play size={15} fill="currentColor" /></span><span className="preview-time">{formatDuration(video.duration_seconds)}</span></div><div className="preview-meta"><span>{video.subject}</span><span>{video.completed ? "Completed" : video.chapter}</span></div><h3>{video.title}</h3><p>{video.description}</p>{video.last_position_seconds ? <div className="progress-track"><span style={{ width: `${Math.min(100, Math.round(video.last_position_seconds / Math.max(1, video.duration_seconds) * 100))}%` }} /></div> : null}{role === "student" ? <button className="button button-primary button-small" onClick={() => navigate(`/student/videos/${video.id}`)}>{video.completed ? "Watch again" : video.last_position_seconds ? "Continue watching" : "Watch video"} <Play size={14} /></button> : video.video_url ? <video className="lesson-player" controls preload="none" src={video.video_url} /> : null}</article>)}</div> : !error && <EmptyState title="Your lesson library is getting ready" message="Published lessons for your class will appear here when available." icon={<Video />} />}
+  </>;
+}
+
+function VideoPlayerPage() {
+  const { videoId } = useParams();
+  const navigate = useNavigate();
+  const [data, setData] = useState<{ video: CatalogVideo & { video_url: string; instructor_name?: string; chapter?: string; topic?: string; last_position_seconds?: number; completed?: boolean }; related: Array<{ id: number; title: string; thumbnail_url: string | null; duration_seconds: number }> } | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    if (!videoId) return;
+    setLoading(true);
+    api<typeof data>(`/student/videos/${videoId}`)
+      .then(setData)
+      .catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load lesson"))
+      .finally(() => setLoading(false));
+  }, [videoId]);
+
+  async function saveProgress(position: number, completed: boolean) {
+    if (!videoId) return;
+    try {
+      await api(`/student/videos/${videoId}/progress`, {
+        method: "POST",
+        body: JSON.stringify({ positionSeconds: Math.floor(position), completed }),
+      });
+      setData((current) => current ? { ...current, video: { ...current.video, last_position_seconds: Math.floor(position), completed: current.video.completed || completed } } : current);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not save lesson progress.");
+    }
+  }
+
+  if (loading) return <div className="screen-loading"><div className="loader" />Loading lesson...</div>;
+  if (error) return <><PageTitle eyebrow="VIDEO LESSON" title="Lesson unavailable" description={error} /><button className="button button-outline" onClick={() => navigate("/student?tab=videos")}>Back to videos</button></>;
+  if (!data) return null;
+
+  return <>
+    <PageTitle eyebrow={data.video.subject} title={data.video.title} description={data.video.description || `${data.video.chapter || "Lesson"} · ${data.video.topic || "Video"}`} action={<button className="button button-outline" onClick={() => navigate("/student?tab=videos")}>All videos</button>} />
+    <section className="video-player-layout">
+      <div>
+        <video
+          ref={videoRef}
+          className="lesson-player dedicated-player"
+          controls
+          autoPlay
+          src={data.video.video_url}
+          onLoadedMetadata={(event) => {
+            if (data.video.last_position_seconds) event.currentTarget.currentTime = data.video.last_position_seconds;
+          }}
+          onTimeUpdate={(event) => {
+            if (event.currentTarget.currentTime % 10 < 0.25) void saveProgress(event.currentTarget.currentTime, false);
+          }}
+          onEnded={(event) => void saveProgress(event.currentTarget.currentTime, true)}
+        />
+        <div className="video-player-actions">
+          <span><b>{data.video.instructor_name || "Learn Beyond Books instructor"}</b></span>
+          <button className="button button-primary button-small" onClick={() => saveProgress(videoRef.current?.currentTime || 0, true)}><Check size={14} /> Mark completed</button>
+        </div>
+      </div>
+      <aside className="dash-panel related-videos">
+        <div className="panel-heading"><div><h2>Related lessons</h2><p>Continue in this subject.</p></div></div>
+        {data.related.length ? data.related.map((video) => <button className="related-video-row" key={video.id} onClick={() => navigate(`/student/videos/${video.id}`)}><span className="related-thumbnail" style={video.thumbnail_url ? { backgroundImage: `url("${video.thumbnail_url}")` } : undefined}><Play size={13} fill="currentColor" /></span><span><b>{video.title}</b><small>{formatDuration(video.duration_seconds)}</small></span></button>) : <p className="muted">No other lessons in this subject yet.</p>}
+      </aside>
+    </section>
   </>;
 }
 
@@ -903,8 +1070,8 @@ type Assessment = { id: number; title: string; duration_minutes: number; subject
 function StudentAssessments() {
   const [assessments, setAssessments] = useState<Assessment[]>([]);
   const [selected, setSelected] = useState<Assessment | null>(null);
-  const [assessment, setAssessment] = useState<{ id: number; title: string; durationMinutes: number; sessionId: string; expiresAt: string; questions: Array<{ id: number; prompt: string; choices: string[]; marks: number }> } | null>(null);
-  const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [assessment, setAssessment] = useState<{ id: number; title: string; durationMinutes: number; sessionId: string; expiresAt: string; savedAnswers?: Record<string, number | number[] | string>; questions: Array<{ id: number; prompt: string; choices: string[]; questionType: "mcq" | "multiple_select" | "true_false" | "short_answer"; marks: number }> } | null>(null);
+  const [answers, setAnswers] = useState<Record<string, number | number[] | string>>({});
   const [error, setError] = useState("");
   const [result, setResult] = useState<{ score: number; total_marks: number; percentage: number } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -920,7 +1087,8 @@ function StudentAssessments() {
     try {
       const response = await api<{ assessment: NonNullable<typeof assessment> }>(`/student/assessments/${item.id}`);
       setAssessment(response.assessment);
-      setTimeLeft(item.duration_minutes * 60);
+      setAnswers(response.assessment.savedAnswers || {});
+      setTimeLeft(Math.max(0, Math.ceil((new Date(response.assessment.expiresAt).getTime() - Date.now()) / 1000)));
     } catch (e) { setError(e instanceof Error ? e.message : "Could not start this assessment."); }
   }
   async function submitAttempt() {
@@ -935,6 +1103,18 @@ function StudentAssessments() {
       submitted = true;
     } catch (e) { setError(e instanceof Error ? e.message : "Could not submit assessment."); }
     finally { setBusy(false); if (!submitted) submissionStarted.current = false; }
+  }
+  async function saveAnswer(questionId: number, answer: number | number[] | string) {
+    if (!assessment) return;
+    setAnswers((current) => ({ ...current, [String(questionId)]: answer }));
+    try {
+      await api(`/student/assessments/${assessment.id}/answers`, {
+        method: "POST",
+        body: JSON.stringify({ sessionId: assessment.sessionId, questionId, answer }),
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not save this answer.");
+    }
   }
   submitAttemptRef.current = submitAttempt;
   useEffect(() => {
@@ -960,7 +1140,7 @@ function StudentAssessments() {
     {error && <div className="form-alert error-alert">{error}</div>}
     {loading && <div className="screen-loading"><div className="loader" />Loading assessments...</div>}
     {!loading && !selected && (assessments.length ? <div className="assessment-grid">{assessments.map((item) => <article className="assessment-card" key={item.id}><span className="assessment-icon"><CircleHelp size={21} /></span><span className="assessment-subject">{item.subject}</span><h3>{item.title}</h3><div className="assessment-meta"><span><Clock3 size={14} /> {item.duration_minutes} min</span><span>{item.question_count} questions</span></div><button className="button button-primary button-small" onClick={() => start(item)}>Start assessment <ArrowRight size={14} /></button></article>)}</div> : !error && <EmptyState title="No assessments just yet" message="Assessments assigned to your class will appear here." icon={<CircleHelp />} />)}
-    {selected && assessment && !result && <><div className={`assessment-timer ${timeLeft < 60 ? "timer-warning" : ""}`}><Clock3 size={15} /> Time remaining <b>{Math.floor(timeLeft / 60)}:{String(timeLeft % 60).padStart(2, "0")}</b></div><form className="assessment-form" onSubmit={submit}>{assessment.questions.map((question, index) => <article className="question-card" key={question.id}><div className="question-number">QUESTION {String(index + 1).padStart(2, "0")} <span>{question.marks} mark{Number(question.marks) === 1 ? "" : "s"}</span></div><h3>{question.prompt}</h3><div className="choice-list">{question.choices.map((choice, choiceIndex) => <label key={choiceIndex} className={answers[String(question.id)] === choiceIndex ? "choice-option selected" : "choice-option"}><input type="radio" name={`question-${question.id}`} checked={answers[String(question.id)] === choiceIndex} onChange={() => setAnswers((current) => ({ ...current, [String(question.id)]: choiceIndex }))} /><span className="choice-letter">{String.fromCharCode(65 + choiceIndex)}</span>{choice}</label>)}</div></article>)}<button className="button button-primary" disabled={busy}>{busy ? "Submitting..." : "Submit assessment"} <ArrowRight size={15} /></button></form></>}
+    {selected && assessment && !result && <><div className={`assessment-timer ${timeLeft < 60 ? "timer-warning" : ""}`}><Clock3 size={15} /> Time remaining <b>{Math.floor(timeLeft / 60)}:{String(timeLeft % 60).padStart(2, "0")}</b></div><form className="assessment-form" onSubmit={submit}>{assessment.questions.map((question, index) => <article className="question-card" key={question.id}><div className="question-number">QUESTION {String(index + 1).padStart(2, "0")} <span>{question.marks} mark{Number(question.marks) === 1 ? "" : "s"}</span></div><h3>{question.prompt}</h3>{question.questionType === "short_answer" ? <textarea rows={4} value={typeof answers[String(question.id)] === "string" ? String(answers[String(question.id)]) : ""} onChange={(event) => void saveAnswer(question.id, event.target.value)} placeholder="Write a short answer" /> : <div className="choice-list">{question.choices.map((choice, choiceIndex) => { const selectedAnswer = answers[String(question.id)]; const selected = question.questionType === "multiple_select" ? Array.isArray(selectedAnswer) && selectedAnswer.includes(choiceIndex) : selectedAnswer === choiceIndex; return <label key={choiceIndex} className={selected ? "choice-option selected" : "choice-option"}><input type={question.questionType === "multiple_select" ? "checkbox" : "radio"} name={`question-${question.id}`} checked={selected} onChange={() => { if (question.questionType === "multiple_select") { const current = Array.isArray(selectedAnswer) ? selectedAnswer : []; const next = current.includes(choiceIndex) ? current.filter((item) => item !== choiceIndex) : [...current, choiceIndex]; void saveAnswer(question.id, next); } else { void saveAnswer(question.id, choiceIndex); } }} /><span className="choice-letter">{String.fromCharCode(65 + choiceIndex)}</span>{choice}</label>; })}</div>}</article>)}<button className="button button-primary" disabled={busy}>{busy ? "Submitting..." : "Submit assessment"} <ArrowRight size={15} /></button></form></>}
     {result && <div className="result-card"><span className="result-check"><Check size={26} /></span><div className="section-kicker">ASSESSMENT COMPLETE</div><h2>{result.percentage}%</h2><p>You scored <b>{result.score}</b> out of <b>{result.total_marks}</b> marks.</p><button className="button button-primary" onClick={() => { setSelected(null); setAssessment(null); setResult(null); }}>Back to assessments <ArrowRight size={15} /></button></div>}
   </>;
 }
@@ -1001,14 +1181,24 @@ function StudentProgress() {
   </>;
 }
 
-type AssessmentQuestionDraft = { prompt: string; choices: string[]; correctChoice: number; marks: number };
+type AssessmentQuestionDraft = {
+  prompt: string;
+  choices: string[];
+  correctChoice: number;
+  correctChoices: number[];
+  correctAnswerText: string;
+  questionType: "mcq" | "multiple_select" | "true_false" | "short_answer";
+  marks: number;
+};
 function AdminAssessments() {
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [assessments, setAssessments] = useState<Array<Assessment & { is_published: boolean; board: string; class_level: number }>>([]);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [busy, setBusy] = useState(false);
-  const [questions, setQuestions] = useState<AssessmentQuestionDraft[]>([{ prompt: "", choices: ["", "", "", ""], correctChoice: 0, marks: 1 }]);
+  const [questions, setQuestions] = useState<AssessmentQuestionDraft[]>([
+    { prompt: "", choices: ["", "", "", ""], correctChoice: 0, correctChoices: [], correctAnswerText: "", questionType: "mcq", marks: 1 },
+  ]);
   const [showForm, setShowForm] = useState(false);
   const load = useCallback(async () => {
     const [subjectResult, assessmentResult] = await Promise.all([
@@ -1043,7 +1233,7 @@ function AdminAssessments() {
           questions,
         }),
       });
-      setQuestions([{ prompt: "", choices: ["", "", "", ""], correctChoice: 0, marks: 1 }]);
+      setQuestions([{ prompt: "", choices: ["", "", "", ""], correctChoice: 0, correctChoices: [], correctAnswerText: "", questionType: "mcq", marks: 1 }]);
       form.reset();
       setShowForm(false);
       setSuccess("Assessment created.");
@@ -1058,8 +1248,16 @@ function AdminAssessments() {
     {showForm && <form className="dash-panel assessment-create-form" onSubmit={createAssessment}>
       <div className="panel-heading"><div><h2>Assessment details</h2><p>Add questions with four answer choices each.</p></div><button type="button" className="icon-quiet" onClick={() => setShowForm(false)} aria-label="Close assessment form"><X size={18} /></button></div>
       <div className="form-row"><label>Assessment title<input name="title" required minLength={2} placeholder="e.g. Fractions check-in" /></label><label>Subject<select name="subjectId" required defaultValue=""><option value="" disabled>Select subject</option>{subjects.map((s) => <option value={s.id} key={s.id}>{s.name} — Class {s.class_level} ({s.board})</option>)}</select></label><label>Duration (minutes)<input name="durationMinutes" type="number" min="1" max="600" required defaultValue="20" /></label></div>
-      <div className="question-editor-heading"><b>Questions ({questions.length})</b><button type="button" className="button button-outline button-small" disabled={questions.length >= 100} onClick={() => setQuestions([...questions, { prompt: "", choices: ["", "", "", ""], correctChoice: 0, marks: 1 }])}><Plus size={13} /> Add question</button></div>
-      {questions.map((question, index) => <div className="question-editor" key={index}><div className="question-editor-title"><b>Question {index + 1}</b>{questions.length > 1 && <button type="button" className="text-link" onClick={() => setQuestions(questions.filter((_, i) => i !== index))}>Remove</button>}</div><label>Prompt<textarea required minLength={2} rows={2} value={question.prompt} onChange={(e) => updateQuestion(index, { prompt: e.target.value })} placeholder="Enter the question" /></label><div className="form-row question-choice-grid">{question.choices.map((choice, choiceIndex) => <label key={choiceIndex}>Option {String.fromCharCode(65 + choiceIndex)}<input required value={choice} onChange={(e) => updateChoice(index, choiceIndex, e.target.value)} placeholder={`Answer ${String.fromCharCode(65 + choiceIndex)}`} /></label>)}</div><div className="form-row"><label>Correct answer<select value={question.correctChoice} onChange={(e) => updateQuestion(index, { correctChoice: Number(e.target.value) })}>{question.choices.map((_, choiceIndex) => <option value={choiceIndex} key={choiceIndex}>Option {String.fromCharCode(65 + choiceIndex)}</option>)}</select></label><label>Marks<input type="number" min="0.5" max="100" step="0.5" value={question.marks} onChange={(e) => updateQuestion(index, { marks: Number(e.target.value) })} /></label></div></div>)}
+      <div className="question-editor-heading"><b>Questions ({questions.length})</b><button type="button" className="button button-outline button-small" disabled={questions.length >= 100} onClick={() => setQuestions([...questions, { prompt: "", choices: ["", "", "", ""], correctChoice: 0, correctChoices: [], correctAnswerText: "", questionType: "mcq", marks: 1 }])}><Plus size={13} /> Add question</button></div>
+      {questions.map((question, index) => <div className="question-editor" key={index}>
+        <div className="question-editor-title"><b>Question {index + 1}</b>{questions.length > 1 && <button type="button" className="text-link" onClick={() => setQuestions(questions.filter((_, i) => i !== index))}>Remove</button>}</div>
+        <div className="form-row"><label>Question type<select value={question.questionType} onChange={(event) => { const type = event.target.value as AssessmentQuestionDraft["questionType"]; updateQuestion(index, { questionType: type, choices: type === "true_false" ? ["True", "False"] : type === "short_answer" ? [] : ["", "", "", ""], correctChoice: type === "true_false" ? 0 : 0, correctChoices: [] }); }}><option value="mcq">Multiple choice</option><option value="multiple_select">Multiple select</option><option value="true_false">True / False</option><option value="short_answer">Short answer</option></select></label><label>Marks<input type="number" min="0.5" max="100" step="0.5" value={question.marks} onChange={(event) => updateQuestion(index, { marks: Number(event.target.value) })} /></label></div>
+        <label>Prompt<textarea required minLength={2} rows={2} value={question.prompt} onChange={(event) => updateQuestion(index, { prompt: event.target.value })} placeholder="Enter the question" /></label>
+        {question.questionType !== "short_answer" && <div className="form-row question-choice-grid">{question.choices.map((choice, choiceIndex) => <label key={choiceIndex}>Option {String.fromCharCode(65 + choiceIndex)}<input required value={choice} onChange={(event) => updateChoice(index, choiceIndex, event.target.value)} placeholder={`Answer ${String.fromCharCode(65 + choiceIndex)}`} /></label>)}</div>}
+        {question.questionType === "mcq" || question.questionType === "true_false" ? <label>Correct answer<select value={question.correctChoice} onChange={(event) => updateQuestion(index, { correctChoice: Number(event.target.value) })}>{question.choices.map((_, choiceIndex) => <option value={choiceIndex} key={choiceIndex}>{question.choices[choiceIndex] || `Option ${String.fromCharCode(65 + choiceIndex)}`}</option>)}</select></label> : null}
+        {question.questionType === "multiple_select" && <label>Correct choices<input value={question.correctChoices.join(",")} onChange={(event) => updateQuestion(index, { correctChoices: event.target.value.split(",").map((value) => Number(value.trim())).filter((value) => Number.isInteger(value) && value >= 0) })} placeholder="Use zero-based options, e.g. 0,2" /></label>}
+        {question.questionType === "short_answer" && <label>Accepted answer<input value={question.correctAnswerText} onChange={(event) => updateQuestion(index, { correctAnswerText: event.target.value })} placeholder="Expected short answer" /></label>}
+      </div>)}
       <label className="checkbox-label"><input type="checkbox" name="isPublished" /> Publish this assessment immediately</label>
       <button className="button button-primary" disabled={busy || subjects.length === 0}>{busy ? "Creating..." : "Save assessment"} <ArrowRight size={14} /></button>
     </form>}
@@ -1199,7 +1397,7 @@ function SchoolTeachers() {
     if (!window.confirm("Remove this teacher from your school records?")) return;
     try { await api(`/school/teachers/${id}`, { method: "DELETE" }); await load(); } catch (e) { setError(e instanceof Error ? e.message : "Could not remove teacher."); }
   }
-  return <><PageTitle eyebrow="SCHOOL STAFF" title="Teachers" description="Keep a directory of educators and their subject areas." />{error && <div className="form-alert error-alert">{error}</div>}<form className="dash-panel inline-admin-form" onSubmit={addTeacher}><div className="form-row"><label>Teacher name<input name="fullName" required minLength={2} /></label><label>Email<input name="email" type="email" required /></label><label>Phone<input name="phone" /></label><label>Subject<input name="subject" /></label></div><button className="button button-primary button-small" disabled={busy}><Plus size={14} /> Add teacher</button></form><section className="dash-panel data-panel">{teachers.length ? <div className="table-scroll"><table><thead><tr><th>Teacher</th><th>Subject</th><th>Phone</th><th>Action</th></tr></thead><tbody>{teachers.map((teacher) => <tr key={teacher.id}><td><b>{teacher.full_name}</b><small className="table-secondary">{teacher.email}</small></td><td>{teacher.subject || "—"}</td><td>{teacher.phone || "—"}</td><td><button className="reject-button" onClick={() => removeTeacher(teacher.id)}>Remove</button></td></tr>)}</tbody></table></div> : <EmptyState title="No teachers added" message="Add your school's teaching team here." icon={<Users />} />}</section></>;
+  return <><PageTitle eyebrow="SCHOOL STAFF" title="Teachers" description="Create teacher accounts and assign their subject areas." />{error && <div className="form-alert error-alert">{error}</div>}<form className="dash-panel inline-admin-form" onSubmit={addTeacher}><div className="form-row"><label>Teacher name<input name="fullName" required minLength={2} /></label><label>Email<input name="email" type="email" required /></label><label>Phone<input name="phone" /></label><label>Subject<input name="subject" /></label></div><label>Login password<input name="password" type="password" minLength={8} placeholder="Optional; required for teacher sign-in" /></label><button className="button button-primary button-small" disabled={busy}><Plus size={14} /> Add teacher account</button></form><section className="dash-panel data-panel">{teachers.length ? <div className="table-scroll"><table><thead><tr><th>Teacher</th><th>Subject</th><th>Phone</th><th>Action</th></tr></thead><tbody>{teachers.map((teacher) => <tr key={teacher.id}><td><b>{teacher.full_name}</b><small className="table-secondary">{teacher.email}</small></td><td>{teacher.subject || "—"}</td><td>{teacher.phone || "—"}</td><td><button className="reject-button" onClick={() => removeTeacher(teacher.id)}>Remove</button></td></tr>)}</tbody></table></div> : <EmptyState title="No teachers added" message="Add your school's teaching team here." icon={<Users />} />}</section></>;
 }
 
 function SchoolClasses() {
@@ -1286,6 +1484,7 @@ export default function App() {
     <Route path="/about" element={<AboutPage />} />
     <Route path="/login/:role" element={<AuthPage />} />
     <Route path="/register/:role" element={<AuthPage />} />
+    <Route path="/student/videos/:videoId" element={<ProtectedRoute role="student"><DashboardPage /></ProtectedRoute>} />
     <Route path="/:role" element={<ProtectedRoute><DashboardPage /></ProtectedRoute>} />
     <Route path="*" element={<Navigate to="/" replace />} />
   </Routes>;

@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS users (
   full_name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('admin', 'school', 'student')),
+  role TEXT NOT NULL CHECK (role IN ('admin', 'school', 'student', 'teacher')),
   admin_level TEXT NOT NULL DEFAULT 'standard' CHECK (admin_level IN ('standard', 'super_admin')),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'suspended')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -205,3 +205,32 @@ CREATE INDEX IF NOT EXISTS videos_topic_published_idx ON videos(topic_id, is_pub
 CREATE INDEX IF NOT EXISTS attempts_student_idx ON assessment_attempts(student_id, submitted_at DESC);
 CREATE INDEX IF NOT EXISTS assessment_sessions_student_idx ON assessment_sessions(student_id, expires_at DESC);
 CREATE INDEX IF NOT EXISTS subscriptions_user_status_idx ON subscriptions(user_id, status);
+
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS instructor_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE assessments ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
+ALTER TABLE assessments ADD COLUMN IF NOT EXISTS instructions TEXT NOT NULL DEFAULT '';
+ALTER TABLE assessments ADD COLUMN IF NOT EXISTS starts_at TIMESTAMPTZ;
+ALTER TABLE assessments ADD COLUMN IF NOT EXISTS ends_at TIMESTAMPTZ;
+ALTER TABLE assessments ADD COLUMN IF NOT EXISTS result_release_at TIMESTAMPTZ;
+ALTER TABLE assessments ADD COLUMN IF NOT EXISTS negative_marks NUMERIC(6,2) NOT NULL DEFAULT 0;
+ALTER TABLE assessment_questions ADD COLUMN IF NOT EXISTS question_type TEXT NOT NULL DEFAULT 'mcq';
+ALTER TABLE assessment_questions ADD COLUMN IF NOT EXISTS correct_answer_text TEXT;
+ALTER TABLE assessment_questions ADD COLUMN IF NOT EXISTS explanation TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS student_answers (
+  id BIGSERIAL PRIMARY KEY,
+  session_id BIGINT NOT NULL REFERENCES assessment_sessions(id) ON DELETE CASCADE,
+  question_id BIGINT NOT NULL REFERENCES assessment_questions(id) ON DELETE CASCADE,
+  answer JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (session_id, question_id)
+);
+
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE users ADD CONSTRAINT users_role_check
+  CHECK (role IN ('admin', 'school', 'student', 'teacher'));
+
+ALTER TABLE school_teachers ADD COLUMN IF NOT EXISTS user_id BIGINT UNIQUE REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE assessment_questions ALTER COLUMN choices DROP NOT NULL;
+ALTER TABLE assessment_questions ALTER COLUMN correct_choice DROP NOT NULL;
+ALTER TABLE assessment_questions DROP CONSTRAINT IF EXISTS assessment_questions_correct_choice_check;

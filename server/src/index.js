@@ -231,6 +231,7 @@ async function login(req, res, role) {
 app.post("/api/auth/student/login", authLimiter, (req, res) => login(req, res, "student"));
 app.post("/api/auth/school/login", authLimiter, (req, res) => login(req, res, "school"));
 app.post("/api/auth/admin/login", authLimiter, (req, res) => login(req, res, "admin"));
+app.post("/api/auth/teacher/login", authLimiter, (req, res) => login(req, res, "teacher"));
 app.post("/api/auth/logout", (_req, res) => {
   clearSessionCookie(res);
   res.status(204).end();
@@ -240,7 +241,15 @@ app.get("/api/auth/me", requireAuth, async (req, res) => {
     ? await pool.query("SELECT board, class_level, school_name FROM student_profiles WHERE user_id = $1", [req.user.id])
     : req.user.role === "school"
       ? await pool.query("SELECT registration_number, principal_name, phone, address, board, student_count FROM school_profiles WHERE user_id = $1", [req.user.id])
-      : { rows: [] };
+      : req.user.role === "teacher"
+        ? await pool.query(
+          `SELECT st.subject, st.school_id, sp.principal_name, sp.board
+           FROM school_teachers st
+           LEFT JOIN school_profiles sp ON sp.user_id = st.school_id
+           WHERE st.user_id = $1`,
+          [req.user.id],
+        )
+        : { rows: [] };
   res.json({ user: { ...req.user, profile: details.rows[0] || null } });
 });
 
@@ -255,6 +264,7 @@ app.get("/api/public/catalog", async (_req, res) => {
     ),
     pool.query(
       `SELECT v.id, v.title, v.description, v.thumbnail_url, v.duration_seconds,
+             v.instructor_name,
               s.name AS subject, s.class_level, b.name AS board,
               c.title AS chapter, t.title AS topic
        FROM videos v
@@ -428,6 +438,7 @@ app.post(
         topicId: z.coerce.number().int().positive(),
         title: z.string().trim().min(2).max(180),
         description: z.string().trim().max(2000).default(""),
+        instructorName: z.string().trim().max(180).default(""),
         videoUrl: z.string().url().max(2000).optional().or(z.literal("")),
         thumbnailUrl: z.string().url().max(2000).optional().or(z.literal("")),
         durationSeconds: z.coerce.number().int().min(0).max(86400),
@@ -445,8 +456,8 @@ app.post(
         || req.body.isPublished === "true"
         || req.body.isPublished === "on";
       const result = await pool.query(
-        `INSERT INTO videos (topic_id, title, description, video_url, thumbnail_url, duration_seconds, is_published)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `INSERT INTO videos (topic_id, title, description, video_url, thumbnail_url, duration_seconds, is_published, instructor_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          RETURNING id, title, is_published, video_url, thumbnail_url`,
         [
           input.topicId,
@@ -456,6 +467,7 @@ app.post(
           thumbnailUrl,
           input.durationSeconds,
           isPublished,
+          input.instructorName,
         ],
       );
       persisted = true;
@@ -482,6 +494,7 @@ app.patch("/api/admin/videos/:id", requireAuth, requireRole("admin"), async (req
     topicId: z.coerce.number().int().positive(),
     title: z.string().trim().min(2).max(180),
     description: z.string().trim().max(2000).default(""),
+    instructorName: z.string().trim().max(180).default(""),
     videoUrl: z.string().url().max(2000).optional().or(z.literal("")),
     thumbnailUrl: z.string().url().max(2000).optional().or(z.literal("")),
     durationSeconds: z.coerce.number().int().min(0).max(86400),
@@ -490,15 +503,15 @@ app.patch("/api/admin/videos/:id", requireAuth, requireRole("admin"), async (req
   const result = await pool.query(
     `WITH previous AS (
        SELECT id, video_url AS old_video_url, thumbnail_url AS old_thumbnail_url
-       FROM videos WHERE id = $8
+       FROM videos WHERE id = $9
      ),
      updated AS (
        UPDATE videos AS video
        SET topic_id = $1, title = $2, description = $3,
            video_url = COALESCE(NULLIF($4, ''), video.video_url),
            thumbnail_url = COALESCE(NULLIF($5, ''), video.thumbnail_url),
-           duration_seconds = $6, is_published = $7
-       WHERE video.id = $8 AND EXISTS (SELECT 1 FROM topics WHERE id = $1)
+           duration_seconds = $6, is_published = $7, instructor_name = $8
+       WHERE video.id = $9 AND EXISTS (SELECT 1 FROM topics WHERE id = $1)
        RETURNING id, title, is_published, video_url, thumbnail_url
      )
      SELECT updated.*, previous.old_video_url, previous.old_thumbnail_url
@@ -511,6 +524,7 @@ app.patch("/api/admin/videos/:id", requireAuth, requireRole("admin"), async (req
       input.thumbnailUrl || null,
       input.durationSeconds,
       input.isPublished,
+      input.instructorName,
       req.params.id,
     ],
   );
@@ -548,6 +562,7 @@ app.post(
         topicId: z.coerce.number().int().positive(),
         title: z.string().trim().min(2).max(180),
         description: z.string().trim().max(2000).default(""),
+        instructorName: z.string().trim().max(180).default(""),
         videoUrl: z.string().url().max(2000).optional().or(z.literal("")),
         thumbnailUrl: z.string().url().max(2000).optional().or(z.literal("")),
         durationSeconds: z.coerce.number().int().min(0).max(86400),
@@ -564,15 +579,15 @@ app.post(
       const result = await pool.query(
         `WITH previous AS (
            SELECT id, video_url AS old_video_url, thumbnail_url AS old_thumbnail_url
-           FROM videos WHERE id = $8
+           FROM videos WHERE id = $9
          ),
          updated AS (
            UPDATE videos AS video
            SET topic_id = $1, title = $2, description = $3,
                video_url = COALESCE($4, video.video_url),
                thumbnail_url = COALESCE($5, video.thumbnail_url),
-               duration_seconds = $6, is_published = $7
-           WHERE video.id = $8 AND EXISTS (SELECT 1 FROM topics WHERE id = $1)
+               duration_seconds = $6, is_published = $7, instructor_name = $8
+           WHERE video.id = $9 AND EXISTS (SELECT 1 FROM topics WHERE id = $1)
            RETURNING id, title, is_published, video_url, thumbnail_url
          )
          SELECT updated.*, previous.old_video_url, previous.old_thumbnail_url
@@ -585,6 +600,7 @@ app.post(
           thumbnailUrl,
           input.durationSeconds,
           req.body.isPublished === "true" || req.body.isPublished === "on",
+          input.instructorName,
           req.params.id,
         ],
       );
@@ -659,7 +675,7 @@ app.get("/api/public/thumbnails/:filename", async (req, res) => {
 app.get("/api/admin/videos", requireAuth, requireRole("admin"), async (_req, res) => {
   const result = await pool.query(
     `SELECT v.id, v.title, v.description, v.duration_seconds, v.is_published,
-            v.thumbnail_url, s.name AS subject, s.class_level, b.name AS board,
+            v.video_url, v.thumbnail_url, v.instructor_name, s.name AS subject, s.class_level, b.name AS board,
             c.title AS chapter, t.title AS topic
      FROM videos v JOIN topics t ON t.id = v.topic_id
      JOIN chapters c ON c.id = t.chapter_id JOIN subjects s ON s.id = c.subject_id
@@ -695,6 +711,15 @@ app.get("/api/media/:filename", requireAuth, async (req, res) => {
   );
   if (!video.rowCount) return res.status(404).json({ error: "Lesson not found." });
   let allowed = req.user.role === "admin";
+  if (!allowed && req.user.role === "teacher") {
+    const profile = await pool.query(
+      `SELECT sp.board
+       FROM school_teachers st JOIN school_profiles sp ON sp.user_id = st.school_id
+       WHERE st.user_id = $1`,
+      [req.user.id],
+    );
+    allowed = profile.rows[0]?.board === video.rows[0].board;
+  }
   if (!allowed && await hasActiveSubscription(req.user.id)) {
     if (req.user.role === "student") {
       const profile = await pool.query(
@@ -706,6 +731,14 @@ app.get("/api/media/:filename", requireAuth, async (req, res) => {
     } else if (req.user.role === "school") {
       const profile = await pool.query(
         "SELECT board FROM school_profiles WHERE user_id = $1",
+        [req.user.id],
+      );
+      allowed = profile.rows[0]?.board === video.rows[0].board;
+    } else if (req.user.role === "teacher") {
+      const profile = await pool.query(
+        `SELECT sp.board
+         FROM school_teachers st JOIN school_profiles sp ON sp.user_id = st.school_id
+         WHERE st.user_id = $1`,
         [req.user.id],
       );
       allowed = profile.rows[0]?.board === video.rows[0].board;
@@ -802,10 +835,19 @@ app.post("/api/admin/assessments", requireAuth, requireRole("admin"), async (req
     title: z.string().trim().min(2).max(180),
     durationMinutes: z.coerce.number().int().min(1).max(600),
     isPublished: z.boolean().default(false),
+    description: z.string().trim().max(2000).default(""),
+    instructions: z.string().trim().max(5000).default(""),
+    startsAt: z.string().datetime().nullable().optional(),
+    endsAt: z.string().datetime().nullable().optional(),
+    resultReleaseAt: z.string().datetime().nullable().optional(),
+    negativeMarks: z.coerce.number().min(0).max(100).default(0),
     questions: z.array(z.object({
       prompt: z.string().trim().min(2).max(2000),
-      choices: z.array(z.string().trim().min(1).max(500)).length(4),
-      correctChoice: z.coerce.number().int().min(0).max(3),
+      questionType: z.enum(["mcq", "multiple_select", "true_false", "short_answer"]).default("mcq"),
+      choices: z.array(z.string().trim().min(1).max(500)).optional(),
+      correctChoice: z.coerce.number().int().min(0).max(3).nullable().optional(),
+      correctAnswerText: z.string().trim().max(2000).optional(),
+      correctChoices: z.array(z.coerce.number().int().min(0).max(3)).optional(),
       marks: z.coerce.number().positive().max(100).default(1),
     })).min(1).max(100),
   }), req.body);
@@ -813,25 +855,62 @@ app.post("/api/admin/assessments", requireAuth, requireRole("admin"), async (req
   try {
     await client.query("BEGIN");
     const assessment = await client.query(
-      `INSERT INTO assessments (subject_id, title, duration_minutes, is_published)
-       SELECT id, $2, $3, $4 FROM subjects WHERE id = $1
+      `INSERT INTO assessments
+         (subject_id, title, duration_minutes, is_published, description, instructions,
+          starts_at, ends_at, result_release_at, negative_marks)
+       SELECT id, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz,
+              $9::timestamptz, $10
+       FROM subjects WHERE id = $1
        RETURNING id, subject_id, title, duration_minutes, is_published`,
-      [input.subjectId, input.title, input.durationMinutes, input.isPublished],
+      [
+        input.subjectId,
+        input.title,
+        input.durationMinutes,
+        input.isPublished,
+        input.description,
+        input.instructions,
+        input.startsAt || null,
+        input.endsAt || null,
+        input.resultReleaseAt || null,
+        input.negativeMarks,
+      ],
     );
     if (!assessment.rowCount) {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Subject not found." });
     }
     for (const [index, question] of input.questions.entries()) {
+      if (question.questionType === "mcq" || question.questionType === "true_false") {
+        if (!question.correctChoice && question.correctChoice !== 0) {
+          throw new Error(`Question ${index + 1} needs a correct answer.`);
+        }
+        if (!question.choices?.length) {
+          throw new Error(`Question ${index + 1} needs answer choices.`);
+        }
+      }
+      if (question.questionType === "multiple_select") {
+        if (!question.correctChoices?.length) {
+          throw new Error(`Question ${index + 1} needs at least one correct choice.`);
+        }
+        if (!question.choices?.length) {
+          throw new Error(`Question ${index + 1} needs answer choices.`);
+        }
+      }
+      const correctAnswerText = question.questionType === "multiple_select"
+        ? JSON.stringify(question.correctChoices)
+        : question.correctAnswerText || null;
       await client.query(
         `INSERT INTO assessment_questions
-           (assessment_id, prompt, choices, correct_choice, marks, sort_order)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
+           (assessment_id, prompt, choices, correct_choice, correct_answer_text,
+            question_type, marks, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
         [
           assessment.rows[0].id,
           question.prompt,
-          JSON.stringify(question.choices),
-          question.correctChoice,
+          question.choices ? JSON.stringify(question.choices) : null,
+          question.correctChoice ?? null,
+          correctAnswerText,
+          question.questionType,
           question.marks,
           index,
         ],
@@ -1064,14 +1143,36 @@ app.post("/api/school/teachers", requireAuth, requireRole("school"), async (req,
     email: emailSchema,
     phone: z.string().trim().max(30).default(""),
     subject: z.string().trim().max(120).default(""),
+    password: passwordSchema.optional(),
   }), req.body);
-  const result = await pool.query(
-    `INSERT INTO school_teachers (school_id, full_name, email, phone, subject)
-     VALUES ($1, $2, LOWER($3), $4, $5)
-     RETURNING id, full_name, email, phone, subject`,
-    [req.user.id, input.fullName, input.email, input.phone, input.subject],
-  );
-  res.status(201).json({ teacher: result.rows[0] });
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    let userId = null;
+    if (input.password) {
+      const passwordHash = await bcrypt.hash(input.password, 12);
+      const user = await client.query(
+        `INSERT INTO users (full_name, email, password_hash, role, status)
+         VALUES ($1, LOWER($2), $3, 'teacher', 'approved')
+         RETURNING id`,
+        [input.fullName, input.email, passwordHash],
+      );
+      userId = user.rows[0].id;
+    }
+    const result = await client.query(
+      `INSERT INTO school_teachers (school_id, user_id, full_name, email, phone, subject)
+       VALUES ($1, $2, $3, LOWER($4), $5, $6)
+       RETURNING id, full_name, email, phone, subject, user_id`,
+      [req.user.id, userId, input.fullName, input.email, input.phone, input.subject],
+    );
+    await client.query("COMMIT");
+    res.status(201).json({ teacher: result.rows[0] });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 });
 
 app.delete("/api/school/teachers/:id", requireAuth, requireRole("school"), async (req, res) => {
@@ -1081,6 +1182,73 @@ app.delete("/api/school/teachers/:id", requireAuth, requireRole("school"), async
   );
   if (!result.rowCount) return res.status(404).json({ error: "Teacher not found in this school." });
   res.status(204).end();
+});
+
+app.get("/api/teacher/overview", requireAuth, requireRole("teacher"), async (req, res) => {
+  const result = await pool.query(
+    `SELECT st.subject, st.school_id, sp.principal_name, sp.board,
+            (SELECT COUNT(*) FROM school_students ss WHERE ss.school_id = st.school_id) AS students
+     FROM school_teachers st LEFT JOIN school_profiles sp ON sp.user_id = st.school_id
+     WHERE st.user_id = $1`,
+    [req.user.id],
+  );
+  res.json({ profile: result.rows[0] || null });
+});
+
+app.get("/api/teacher/videos", requireAuth, requireRole("teacher"), async (req, res) => {
+  const result = await pool.query(
+    `SELECT v.id, v.title, v.description, v.thumbnail_url, v.duration_seconds,
+            v.instructor_name, s.name AS subject, s.class_level, c.title AS chapter,
+            t.title AS topic
+     FROM school_teachers st
+     JOIN school_profiles sp ON sp.user_id = st.school_id
+     JOIN subjects s ON s.board_id = (SELECT id FROM boards WHERE name = sp.board)
+     JOIN chapters c ON c.subject_id = s.id
+     JOIN topics t ON t.chapter_id = c.id
+     JOIN videos v ON v.topic_id = t.id
+     WHERE st.user_id = $1
+       AND LOWER(s.name) = LOWER(NULLIF(st.subject, ''))
+       AND v.is_published = TRUE
+     ORDER BY v.created_at DESC`,
+    [req.user.id],
+  );
+  res.json({ videos: result.rows });
+});
+
+app.get("/api/teacher/assessments", requireAuth, requireRole("teacher"), async (req, res) => {
+  const result = await pool.query(
+    `SELECT a.id, a.title, a.duration_minutes, a.is_published,
+            s.name AS subject, s.class_level,
+            COUNT(q.id)::int AS question_count
+     FROM school_teachers st
+     JOIN school_profiles sp ON sp.user_id = st.school_id
+     JOIN subjects s ON s.board_id = (SELECT id FROM boards WHERE name = sp.board)
+     JOIN assessments a ON a.subject_id = s.id
+     LEFT JOIN assessment_questions q ON q.assessment_id = a.id
+     WHERE st.user_id = $1
+       AND LOWER(s.name) = LOWER(NULLIF(st.subject, ''))
+     GROUP BY a.id, s.name, s.class_level
+     ORDER BY a.created_at DESC`,
+    [req.user.id],
+  );
+  res.json({ assessments: result.rows });
+});
+
+app.get("/api/teacher/performance", requireAuth, requireRole("teacher"), async (req, res) => {
+  const result = await pool.query(
+    `SELECT u.id, u.full_name, ss.class_label,
+            COUNT(aa.id)::int AS attempts,
+            COALESCE(ROUND(AVG(aa.score / NULLIF(aa.total_marks, 0) * 100), 1), 0) AS average_percentage
+     FROM school_teachers st
+     JOIN school_students ss ON ss.school_id = st.school_id
+     JOIN users u ON u.id = ss.student_id
+     LEFT JOIN assessment_attempts aa ON aa.student_id = u.id
+     WHERE st.user_id = $1
+     GROUP BY u.id, u.full_name, ss.class_label
+     ORDER BY u.full_name`,
+    [req.user.id],
+  );
+  res.json({ students: result.rows });
 });
 
 app.post("/api/auth/change-password", requireAuth, async (req, res) => {
@@ -1120,8 +1288,8 @@ app.get("/api/student/overview", requireAuth, requireRole("student"), async (req
   ]);
   res.json({
     profile: profile.rows[0],
-    testAttempts: Number(videos.rows[0].count),
-    availableVideos: Number(attempts.rows[0].count),
+    testAttempts: Number(attempts.rows[0].count),
+    availableVideos: Number(videos.rows[0].count),
     subscription: subscription.rows[0] || null,
   });
 });
@@ -1157,7 +1325,7 @@ app.get("/api/student/videos", requireAuth, requireRole("student"), async (req, 
   }
   const result = await pool.query(
     `SELECT v.id, v.title, v.description, v.video_url, v.thumbnail_url, v.duration_seconds,
-            s.name AS subject, c.title AS chapter, t.title AS topic,
+            v.instructor_name, s.name AS subject, s.class_level, c.title AS chapter, t.title AS topic,
             COALESCE(vp.last_position_seconds, 0) AS last_position_seconds,
             COALESCE(vp.completed, FALSE) AS completed
      FROM videos v
@@ -1173,6 +1341,42 @@ app.get("/api/student/videos", requireAuth, requireRole("student"), async (req, 
     [req.user.id],
   );
   res.json({ videos: result.rows });
+});
+
+app.get("/api/student/videos/:id", requireAuth, requireRole("student"), async (req, res) => {
+  if (!(await hasActiveSubscription(req.user.id))) {
+    return res.status(403).json({ error: "An active subscription is required to watch lessons." });
+  }
+  const result = await pool.query(
+    `SELECT v.id, v.title, v.description, v.video_url, v.thumbnail_url, v.duration_seconds,
+            v.instructor_name, s.id AS subject_id, s.name AS subject, s.class_level,
+            c.id AS chapter_id, c.title AS chapter, t.id AS topic_id, t.title AS topic,
+            COALESCE(vp.last_position_seconds, 0) AS last_position_seconds,
+            COALESCE(vp.completed, FALSE) AS completed
+     FROM videos v
+     JOIN topics t ON t.id = v.topic_id
+     JOIN chapters c ON c.id = t.chapter_id
+     JOIN subjects s ON s.id = c.subject_id
+     JOIN boards b ON b.id = s.board_id
+     JOIN student_profiles p ON p.user_id = $1
+     LEFT JOIN video_progress vp ON vp.video_id = v.id AND vp.user_id = $1
+     WHERE v.id = $2 AND v.is_published = TRUE AND s.is_published = TRUE
+       AND b.name = p.board AND s.class_level = p.class_level`,
+    [req.user.id, req.params.id],
+  );
+  if (!result.rowCount) return res.status(404).json({ error: "Lesson not found for your class." });
+
+  const related = await pool.query(
+    `SELECT v.id, v.title, v.thumbnail_url, v.duration_seconds
+     FROM videos v JOIN topics t ON t.id = v.topic_id
+     JOIN chapters c ON c.id = t.chapter_id
+     JOIN subjects s ON s.id = c.subject_id
+     WHERE v.is_published = TRUE
+       AND s.id = $1 AND v.id <> $2
+     ORDER BY v.created_at DESC LIMIT 6`,
+    [result.rows[0].subject_id, req.params.id],
+  );
+  res.json({ video: result.rows[0], related: related.rows });
 });
 
 app.post("/api/student/videos/:id/progress", requireAuth, requireRole("student"), async (req, res) => {
@@ -1257,13 +1461,17 @@ app.get("/api/student/assessments", requireAuth, requireRole("student"), async (
     return res.status(403).json({ error: "An active subscription is required to take assessments." });
   }
   const result = await pool.query(
-    `SELECT a.id, a.title, a.duration_minutes, s.name AS subject,
+    `SELECT a.id, a.title, a.duration_minutes, a.starts_at, a.ends_at,
+            a.description, a.instructions, s.name AS subject,
             COUNT(q.id)::int AS question_count
      FROM assessments a JOIN subjects s ON s.id = a.subject_id
      JOIN boards b ON b.id = s.board_id
      LEFT JOIN assessment_questions q ON q.assessment_id = a.id
      JOIN student_profiles p ON p.user_id = $1
-     WHERE a.is_published = TRUE AND b.name = p.board AND s.class_level = p.class_level
+     WHERE a.is_published = TRUE
+       AND (a.starts_at IS NULL OR a.starts_at <= NOW())
+       AND (a.ends_at IS NULL OR a.ends_at >= NOW())
+       AND b.name = p.board AND s.class_level = p.class_level
      GROUP BY a.id, s.name ORDER BY a.created_at DESC`,
     [req.user.id],
   );
@@ -1276,25 +1484,43 @@ app.get("/api/student/assessments/:id", requireAuth, requireRole("student"), asy
   }
   const result = await pool.query(
     `SELECT a.id, a.title, a.duration_minutes, s.name AS subject, s.class_level, b.name AS board,
-            q.id AS question_id, q.prompt, q.choices, q.marks, q.sort_order
+            q.id AS question_id, q.prompt, q.choices, q.question_type, q.marks, q.sort_order
      FROM assessments a JOIN subjects s ON s.id = a.subject_id
      JOIN boards b ON b.id = s.board_id
      JOIN assessment_questions q ON q.assessment_id = a.id
      JOIN student_profiles p ON p.user_id = $2
      WHERE a.id = $1 AND a.is_published = TRUE
+       AND (a.starts_at IS NULL OR a.starts_at <= NOW())
+       AND (a.ends_at IS NULL OR a.ends_at >= NOW())
        AND b.name = p.board AND s.class_level = p.class_level
      ORDER BY q.sort_order, q.id`,
     [req.params.id, req.user.id],
   );
   if (!result.rowCount) return res.status(404).json({ error: "Assessment not found." });
-  const sessionResult = await pool.query(
-    `INSERT INTO assessment_sessions (assessment_id, student_id, expires_at)
-     SELECT id, $2, NOW() + (duration_minutes * INTERVAL '1 minute')
-     FROM assessments WHERE id = $1
-     RETURNING id, started_at, expires_at`,
+  const existingSession = await pool.query(
+    `SELECT id, started_at, expires_at
+     FROM assessment_sessions
+     WHERE assessment_id = $1 AND student_id = $2
+       AND submitted_at IS NULL AND expires_at > NOW()
+     ORDER BY started_at DESC LIMIT 1`,
     [req.params.id, req.user.id],
   );
+  const sessionResult = existingSession.rowCount
+    ? existingSession
+    : await pool.query(
+      `INSERT INTO assessment_sessions (assessment_id, student_id, expires_at)
+       SELECT id, $2, NOW() + (duration_minutes * INTERVAL '1 minute')
+       FROM assessments WHERE id = $1
+       RETURNING id, started_at, expires_at`,
+      [req.params.id, req.user.id],
+    );
   const first = result.rows[0];
+  const savedAnswers = await pool.query(
+    `SELECT sa.question_id, sa.answer
+     FROM student_answers sa
+     WHERE sa.session_id = $1`,
+    [sessionResult.rows[0].id],
+  );
   res.json({
     assessment: {
       id: first.id,
@@ -1303,14 +1529,47 @@ app.get("/api/student/assessments/:id", requireAuth, requireRole("student"), asy
       sessionId: sessionResult.rows[0].id,
       expiresAt: sessionResult.rows[0].expires_at,
       subject: first.subject,
+      savedAnswers: Object.fromEntries(savedAnswers.rows.map((row) => [
+        String(row.question_id),
+        typeof row.answer === "object" && row.answer !== null
+          ? row.answer
+          : row.answer,
+      ])),
       questions: result.rows.map((row) => ({
         id: row.question_id,
         prompt: row.prompt,
-        choices: row.choices,
+        choices: row.choices || (row.question_type === "true_false" ? ["True", "False"] : []),
+        questionType: row.question_type,
         marks: row.marks,
       })),
     },
   });
+});
+
+app.post("/api/student/assessments/:id/answers", requireAuth, requireRole("student"), async (req, res) => {
+  const input = validate(z.object({
+    sessionId: z.coerce.number().int().positive(),
+    questionId: z.coerce.number().int().positive(),
+    answer: z.any(),
+  }), req.body);
+  const result = await pool.query(
+    `INSERT INTO student_answers (session_id, question_id, answer)
+     SELECT session.id, question.id, $4::jsonb
+     FROM assessment_sessions session
+     JOIN assessment_questions question ON question.assessment_id = session.assessment_id
+     WHERE session.id = $1
+       AND session.assessment_id = $2
+       AND session.student_id = $3
+       AND session.submitted_at IS NULL
+       AND session.expires_at > NOW()
+       AND question.id = $5
+     ON CONFLICT (session_id, question_id) DO UPDATE
+       SET answer = EXCLUDED.answer, updated_at = NOW()
+     RETURNING updated_at`,
+    [input.sessionId, req.params.id, req.user.id, JSON.stringify(input.answer), input.questionId],
+  );
+  if (!result.rowCount) return res.status(409).json({ error: "The assessment session is not active." });
+  res.json({ saved: true, updatedAt: result.rows[0].updated_at });
 });
 
 app.post("/api/student/assessments/:id/attempts", requireAuth, requireRole("student"), async (req, res) => {
@@ -1319,7 +1578,7 @@ app.post("/api/student/assessments/:id/attempts", requireAuth, requireRole("stud
   }
   const input = validate(z.object({
     sessionId: z.coerce.number().int().positive(),
-    answers: z.record(z.coerce.number().int().min(0).max(3)),
+    answers: z.record(z.string(), z.any()),
   }), req.body);
   const client = await pool.connect();
   try {
@@ -1358,7 +1617,7 @@ app.post("/api/student/assessments/:id/attempts", requireAuth, requireRole("stud
       return res.status(410).json({ error: "The assessment time limit has expired." });
     }
     const questions = await client.query(
-      `SELECT id, correct_choice, marks FROM assessment_questions
+      `SELECT id, correct_choice, correct_answer_text, question_type, marks FROM assessment_questions
        WHERE assessment_id = $1 ORDER BY sort_order, id`,
       [req.params.id],
     );
@@ -1367,9 +1626,28 @@ app.post("/api/student/assessments/:id/attempts", requireAuth, requireRole("stud
       return res.status(400).json({ error: "This assessment has no questions." });
     }
     const total = questions.rows.reduce((sum, question) => sum + Number(question.marks), 0);
-    const score = questions.rows.reduce((sum, question) => (
-      Number(input.answers[question.id]) === question.correct_choice ? sum + Number(question.marks) : sum
-    ), 0);
+    const negativeMarksResult = await client.query(
+      "SELECT negative_marks FROM assessments WHERE id = $1",
+      [req.params.id],
+    );
+    const negativeMarks = Number(negativeMarksResult.rows[0]?.negative_marks || 0);
+    const score = questions.rows.reduce((sum, question) => {
+      if (!(question.id in input.answers)) return sum;
+      const answer = input.answers[question.id];
+      let correct = false;
+      if (question.question_type === "multiple_select") {
+        let correctIndexes = [];
+        try { correctIndexes = JSON.parse(question.correct_answer_text || "[]"); } catch {}
+        const selected = Array.isArray(answer) ? answer.map(Number).sort((a, b) => a - b) : [];
+        correct = JSON.stringify(selected) === JSON.stringify(correctIndexes.map(Number).sort((a, b) => a - b));
+      } else if (question.question_type === "short_answer") {
+        correct = typeof answer === "string"
+          && answer.trim().toLowerCase() === String(question.correct_answer_text || "").trim().toLowerCase();
+      } else {
+        correct = Number(answer) === question.correct_choice;
+      }
+      return correct ? sum + Number(question.marks) : sum - negativeMarks;
+    }, 0);
     const elapsedSeconds = Math.min(
       activeSession.rows[0].duration_minutes * 60,
       Math.max(0, Math.floor((Date.now() - new Date(activeSession.rows[0].started_at).getTime()) / 1000)),
