@@ -4,19 +4,22 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react()],
+
   server: {
+    host: "0.0.0.0",
+    port: 5173,
     strictPort: true,
 
-    // Allow Vercel preview host
+    // Allow Vercel preview subdomains
     allowedHosts: [
-      "sb-6cumweocuhea.vercel.run"
+      ".vercel.run",
+      "localhost",
+      "127.0.0.1"
     ],
-
-    host: "0.0.0.0",
 
     proxy: {
       "/api": {
-        target: "http://localhost:4000",
+        target: "http://127.0.0.1:4000",
         changeOrigin: true,
       },
     },
