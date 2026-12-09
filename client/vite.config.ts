@@ -9,10 +9,7 @@ export default defineConfig({
     strictPort: true,
 
     // Allow Vercel preview host
-    allowedHosts: [
-      "sb-5xpy74conqyl.vercel.run",
-    ],
-
+    allowedHosts: true,
     proxy: {
       "/api": {
         target: "http://localhost:4000",
