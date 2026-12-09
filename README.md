@@ -42,7 +42,32 @@ The database server must be running locally or available through `DATABASE_URL`.
 
    Open `http://localhost:5173`. The API listens on `http://localhost:4000`.
 
-For production, build the client with `npm run build`, set `NODE_ENV=production` and `CLIENT_ORIGIN` to the deployed origin, then run `npm start`. The API serves `client/dist` when it exists.
+For production, set `NODE_ENV=production` and `CLIENT_ORIGIN` to the deployed origin. See [Vercel deployment](#vercel-deployment) for Vercel setup.
+
+## Vercel deployment
+
+The project is configured to build the React client from the repository root and run the Express API as a Vercel Function. Lesson videos and thumbnails use a private Vercel Blob store; uploads go directly from the administrator's browser to Blob and are streamed through the API's existing access checks.
+
+1. Push the repository to GitHub, then import it in Vercel with the repository root as the project root. Keep the build command as `npm run build` and the output directory as `client/dist`.
+2. Create a PostgreSQL database with a provider such as Neon. Use its pooled connection URL and enable SSL.
+3. In the Vercel project, create a **private** Blob store and connect it to the project. Enable the `BLOB_READ_WRITE_TOKEN` environment variable when prompted; the server also uses the connected store's Vercel OIDC credentials.
+4. Add these environment variables for Production in Vercel (and Preview if you want preview deployments to use the database and Blob store):
+   - `DATABASE_URL`: the PostgreSQL pooled connection URL.
+   - `JWT_SECRET`: a unique random secret of at least 32 characters.
+   - `NODE_ENV`: `production`.
+   - `CLIENT_ORIGIN`: the production site's exact HTTPS origin. Preview deployments also accept their own Vercel deployment URL.
+   - `ADMIN_NAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD`: administrator account details; use a unique password of at least 12 characters.
+5. Before first use, run the database setup and admin seed commands once against the production database:
+
+   ```powershell
+   npm run db:setup
+   npm run db:seed-admin
+   ```
+
+   Set the production variables in an ignored local `server/.env` file for this one-time setup, and remove that file when finished. Never commit database URLs, passwords, or JWT secrets.
+6. Deploy from Vercel and open the Production URL. Set the production `CLIENT_ORIGIN` to your Vercel production domain (or custom domain), then redeploy.
+
+Vercel's filesystem is temporary, so lesson media must be stored in Blob rather than local uploads. Existing media files in `server/uploads` are not automatically migrated; upload them again through the deployed admin dashboard or migrate them to Blob before switching production traffic.
 
 ## Implemented workflows
 

@@ -12,15 +12,18 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Pencil,
   Play,
   Plus,
   Search,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Users,
   Video,
   X,
 } from "lucide-react";
+import { upload as uploadToBlob } from "@vercel/blob/client";
 import {
   Link,
   Navigate,
@@ -633,12 +636,43 @@ function ApprovalPanel() {
 type Board = { id: number; name: string };
 type Subject = { id: number; name: string; board: string; class_level: number; is_published: boolean };
 
+async function uploadMedia(file: File, kind: "video" | "thumbnail") {
+  const extensions: Record<string, string> = {
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/ogg": ".ogg",
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+  };
+  const extension = extensions[file.type];
+  if (!extension || (kind === "video") !== file.type.startsWith("video/")) {
+    throw new Error("Choose a supported video or thumbnail file.");
+  }
+  const blob = await uploadToBlob(`${crypto.randomUUID()}${extension}`, file, {
+    access: "private",
+    handleUploadUrl: "/api/admin/blob-upload",
+    clientPayload: kind,
+    multipart: kind === "video" && file.size > 4_500_000,
+  });
+  return kind === "video"
+    ? `/api/media/${blob.pathname}`
+    : `/api/public/thumbnails/${blob.pathname}`;
+}
+
 function VideoManagementPanel() {
   const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [directUploads, setDirectUploads] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    api<{ subjects: Subject[] }>("/admin/catalog/subjects")
-      .then((result) => setSubjects(result.subjects))
+    Promise.all([
+      api<{ subjects: Subject[] }>("/admin/catalog/subjects"),
+      api<{ directUploads: boolean }>("/admin/media-config"),
+    ])
+      .then(([subjectsResult, mediaConfig]) => {
+        setSubjects(subjectsResult.subjects);
+        setDirectUploads(mediaConfig.directUploads);
+      })
       .catch((caught) => setError(caught instanceof Error ? caught.message : "Could not load video management."));
   }, []);
   return <>
@@ -648,8 +682,8 @@ function VideoManagementPanel() {
       description="Add lessons, assign them to class and subject, replace media, and control publication."
     />
     {error && <ErrorState message={error} />}
-    <ContentHierarchy subjects={subjects} />
-    <ManagedVideos subjects={subjects} />
+    <ContentHierarchy subjects={subjects} directUploads={directUploads} />
+    <ManagedVideos subjects={subjects} directUploads={directUploads} />
   </>;
 }
 
@@ -709,7 +743,7 @@ function ContentPanel() {
   </>;
 }
 
-function ContentHierarchy({ subjects }: { subjects: Subject[] }) {
+function ContentHierarchy({ subjects, directUploads }: { subjects: Subject[]; directUploads: boolean }) {
   const [subjectId, setSubjectId] = useState("");
   const [chapterId, setChapterId] = useState("");
   const [chapters, setChapters] = useState<Array<{ id: number; title: string }>>([]);
@@ -773,7 +807,31 @@ function ContentHierarchy({ subjects }: { subjects: Subject[] }) {
     }
     setBusy(true); setError(""); setSuccess("");
     try {
-      await api("/admin/videos", { method: "POST", body: data });
+      if (directUploads) {
+        const videoFile = data.get("video");
+        const thumbnailFile = data.get("thumbnail");
+        const videoUrl = videoFile instanceof File && videoFile.size
+          ? await uploadMedia(videoFile, "video")
+          : data.get("videoUrl");
+        const thumbnailUrl = thumbnailFile instanceof File && thumbnailFile.size
+          ? await uploadMedia(thumbnailFile, "thumbnail")
+          : data.get("thumbnailUrl");
+        await api("/admin/videos", {
+          method: "POST",
+          body: JSON.stringify({
+            topicId: data.get("topicId"),
+            title: data.get("title"),
+            description: data.get("description"),
+            instructorName: data.get("instructorName"),
+            videoUrl,
+            thumbnailUrl,
+            durationSeconds: data.get("durationSeconds"),
+            isPublished: data.has("isPublished"),
+          }),
+        });
+      } else {
+        await api("/admin/videos", { method: "POST", body: data });
+      }
       form.reset(); setVideoForm(false); setSuccess("Video lesson added.");
     } catch (e) { setError(e instanceof Error ? e.message : "Could not add lesson."); }
     finally { setBusy(false); }
@@ -789,7 +847,7 @@ function ContentHierarchy({ subjects }: { subjects: Subject[] }) {
   </section>;
 }
 
-function ManagedVideos({ subjects }: { subjects: Subject[] }) {
+function ManagedVideos({ subjects, directUploads }: { subjects: Subject[]; directUploads: boolean }) {
   const [videos, setVideos] = useState<Array<{ id: number; title: string; subject: string; class_level: number; board: string; chapter: string; topic: string; is_published: boolean; description: string; duration_seconds: number; instructor_name?: string; video_url?: string; thumbnail_url?: string }>>([]);
   const [topics, setTopics] = useState<Array<{ id: number; title: string }>>([]);
   const [error, setError] = useState("");
@@ -831,7 +889,23 @@ function ManagedVideos({ subjects }: { subjects: Subject[] }) {
     try {
       const videoFile = data.get("video");
       const thumbnailFile = data.get("thumbnail");
-      if ((videoFile instanceof File && videoFile.size > 0) || (thumbnailFile instanceof File && thumbnailFile.size > 0)) {
+      if (directUploads) {
+        const videoUrl = videoFile instanceof File && videoFile.size > 0
+          ? await uploadMedia(videoFile, "video")
+          : data.get("videoUrl") || undefined;
+        const thumbnailUrl = thumbnailFile instanceof File && thumbnailFile.size > 0
+          ? await uploadMedia(thumbnailFile, "thumbnail")
+          : data.get("thumbnailUrl") || undefined;
+        await api(`/admin/videos/${editing.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            topicId: data.get("topicId"), title: data.get("title"), description: data.get("description"),
+            instructorName: data.get("instructorName") || "",
+            videoUrl, thumbnailUrl, durationSeconds: data.get("durationSeconds"),
+            isPublished: data.has("isPublished"),
+          }),
+        });
+      } else if ((videoFile instanceof File && videoFile.size > 0) || (thumbnailFile instanceof File && thumbnailFile.size > 0)) {
         await api(`/admin/videos/${editing.id}/upload`, { method: "POST", body: data });
       } else {
         await api(`/admin/videos/${editing.id}`, {
@@ -1192,10 +1266,11 @@ type AssessmentQuestionDraft = {
 };
 function AdminAssessments() {
   const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [assessments, setAssessments] = useState<Array<Assessment & { is_published: boolean; board: string; class_level: number }>>([]);
+  const [assessments, setAssessments] = useState<Array<Assessment & { subject_id: number; is_published: boolean; board: string; class_level: number }>>([]);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<{ id: number; subject_id: number; title: string; duration_minutes: number; is_published: boolean } | null>(null);
   const [questions, setQuestions] = useState<AssessmentQuestionDraft[]>([
     { prompt: "", choices: ["", "", "", ""], correctChoice: 0, correctChoices: [], correctAnswerText: "", questionType: "mcq", marks: 1 },
   ]);
@@ -1203,7 +1278,7 @@ function AdminAssessments() {
   const load = useCallback(async () => {
     const [subjectResult, assessmentResult] = await Promise.all([
       api<{ subjects: Subject[] }>("/admin/catalog/subjects"),
-      api<{ assessments: Array<Assessment & { is_published: boolean; board: string; class_level: number }> }>("/admin/assessments"),
+      api<{ assessments: Array<Assessment & { subject_id: number; is_published: boolean; board: string; class_level: number }> }>("/admin/assessments"),
     ]);
     setSubjects(subjectResult.subjects);
     setAssessments(assessmentResult.assessments);
@@ -1223,8 +1298,8 @@ function AdminAssessments() {
     const data = new FormData(form);
     setError(""); setSuccess(""); setBusy(true);
     try {
-      await api("/admin/assessments", {
-        method: "POST",
+      await api(editing ? `/admin/assessments/${editing.id}` : "/admin/assessments", {
+        method: editing ? "PUT" : "POST",
         body: JSON.stringify({
           subjectId: data.get("subjectId"),
           title: data.get("title"),
@@ -1234,20 +1309,53 @@ function AdminAssessments() {
         }),
       });
       setQuestions([{ prompt: "", choices: ["", "", "", ""], correctChoice: 0, correctChoices: [], correctAnswerText: "", questionType: "mcq", marks: 1 }]);
-      form.reset();
+      setEditing(null);
       setShowForm(false);
-      setSuccess("Assessment created.");
+      setSuccess(editing ? "Assessment updated." : "Assessment created.");
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not create assessment.");
+      setError(e instanceof Error ? e.message : `Could not ${editing ? "update" : "create"} assessment.`);
     } finally { setBusy(false); }
   }
+  async function editAssessment(item: typeof assessments[number]) {
+    setError(""); setSuccess(""); setBusy(true);
+    try {
+      const result = await api<{
+        assessment: { id: number; subject_id: number; title: string; duration_minutes: number; is_published: boolean };
+        questions: AssessmentQuestionDraft[];
+      }>(`/admin/assessments/${item.id}`);
+      setEditing(result.assessment);
+      setQuestions(result.questions);
+      setShowForm(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load assessment.");
+    } finally { setBusy(false); }
+  }
+  async function deleteAssessment(item: typeof assessments[number]) {
+    if (!window.confirm(`Permanently delete "${item.title}" and all of its questions and student attempts?`)) return;
+    setError(""); setSuccess(""); setBusy(true);
+    try {
+      await api(`/admin/assessments/${item.id}`, { method: "DELETE" });
+      if (editing?.id === item.id) {
+        closeForm();
+      }
+      setSuccess("Assessment deleted.");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not delete assessment.");
+    } finally { setBusy(false); }
+  }
+  function closeForm() {
+    setShowForm(false);
+    setEditing(null);
+    setQuestions([{ prompt: "", choices: ["", "", "", ""], correctChoice: 0, correctChoices: [], correctAnswerText: "", questionType: "mcq", marks: 1 }]);
+  }
   return <>
-    <PageTitle eyebrow="TESTS & KNOWLEDGE CHECKS" title="Assessments" description="Create class-aligned multiple-choice tests and review published assessments." action={<button className="button button-primary" onClick={() => setShowForm(!showForm)}><Plus size={15} /> Create assessment</button>} />
+    <PageTitle eyebrow="TESTS & KNOWLEDGE CHECKS" title="Assessments" description="Create class-aligned tests and manage published assessments." action={<button className="button button-primary" onClick={() => { if (showForm) closeForm(); else { setEditing(null); setShowForm(true); } }}><Plus size={15} /> Create assessment</button>} />
     {error && <div className="form-alert error-alert">{error}</div>}{success && <div className="form-alert success-alert">{success}</div>}
-    {showForm && <form className="dash-panel assessment-create-form" onSubmit={createAssessment}>
-      <div className="panel-heading"><div><h2>Assessment details</h2><p>Add questions with four answer choices each.</p></div><button type="button" className="icon-quiet" onClick={() => setShowForm(false)} aria-label="Close assessment form"><X size={18} /></button></div>
-      <div className="form-row"><label>Assessment title<input name="title" required minLength={2} placeholder="e.g. Fractions check-in" /></label><label>Subject<select name="subjectId" required defaultValue=""><option value="" disabled>Select subject</option>{subjects.map((s) => <option value={s.id} key={s.id}>{s.name} — Class {s.class_level} ({s.board})</option>)}</select></label><label>Duration (minutes)<input name="durationMinutes" type="number" min="1" max="600" required defaultValue="20" /></label></div>
+    {showForm && <form key={editing?.id ?? "new-assessment"} className="dash-panel assessment-create-form" onSubmit={createAssessment}>
+      <div className="panel-heading"><div><h2>{editing ? "Edit assessment" : "Assessment details"}</h2><p>Manage assessment questions and settings.</p></div><button type="button" className="icon-quiet" onClick={closeForm} aria-label="Close assessment form"><X size={18} /></button></div>
+      <div className="form-row"><label>Assessment title<input name="title" required minLength={2} placeholder="e.g. Fractions check-in" defaultValue={editing?.title || ""} /></label><label>Subject<select name="subjectId" required defaultValue={editing ? String(editing.subject_id) : ""}><option value="" disabled>Select subject</option>{subjects.map((s) => <option value={s.id} key={s.id}>{s.name} — Class {s.class_level} ({s.board})</option>)}</select></label><label>Duration (minutes)<input name="durationMinutes" type="number" min="1" max="600" required defaultValue={editing?.duration_minutes || 20} /></label></div>
       <div className="question-editor-heading"><b>Questions ({questions.length})</b><button type="button" className="button button-outline button-small" disabled={questions.length >= 100} onClick={() => setQuestions([...questions, { prompt: "", choices: ["", "", "", ""], correctChoice: 0, correctChoices: [], correctAnswerText: "", questionType: "mcq", marks: 1 }])}><Plus size={13} /> Add question</button></div>
       {questions.map((question, index) => <div className="question-editor" key={index}>
         <div className="question-editor-title"><b>Question {index + 1}</b>{questions.length > 1 && <button type="button" className="text-link" onClick={() => setQuestions(questions.filter((_, i) => i !== index))}>Remove</button>}</div>
@@ -1258,11 +1366,11 @@ function AdminAssessments() {
         {question.questionType === "multiple_select" && <label>Correct choices<input value={question.correctChoices.join(",")} onChange={(event) => updateQuestion(index, { correctChoices: event.target.value.split(",").map((value) => Number(value.trim())).filter((value) => Number.isInteger(value) && value >= 0) })} placeholder="Use zero-based options, e.g. 0,2" /></label>}
         {question.questionType === "short_answer" && <label>Accepted answer<input value={question.correctAnswerText} onChange={(event) => updateQuestion(index, { correctAnswerText: event.target.value })} placeholder="Expected short answer" /></label>}
       </div>)}
-      <label className="checkbox-label"><input type="checkbox" name="isPublished" /> Publish this assessment immediately</label>
-      <button className="button button-primary" disabled={busy || subjects.length === 0}>{busy ? "Creating..." : "Save assessment"} <ArrowRight size={14} /></button>
+      <label className="checkbox-label"><input type="checkbox" name="isPublished" defaultChecked={editing?.is_published || false} /> Publish this assessment immediately</label>
+      <button className="button button-primary" disabled={busy || subjects.length === 0}>{busy ? "Saving..." : editing ? "Update assessment" : "Save assessment"} <ArrowRight size={14} /></button>
     </form>}
     <section className="dash-panel data-panel">
-      {assessments.length ? <div className="table-scroll"><table><thead><tr><th>Assessment</th><th>Subject</th><th>Class</th><th>Questions</th><th>Duration</th><th>Status</th></tr></thead><tbody>{assessments.map((item) => <tr key={item.id}><td><b>{item.title}</b></td><td>{item.subject}</td><td>{item.board} · {item.class_level}</td><td>{item.question_count}</td><td>{item.duration_minutes} min</td><td><span className={`status-pill ${item.is_published ? "status-approved" : "status-pending"}`}>{item.is_published ? "Published" : "Draft"}</span></td></tr>)}</tbody></table></div> : <EmptyState title="No assessments created" message="Create a test and assign it to one of your curriculum subjects." icon={<CircleHelp />} />}
+      {assessments.length ? <div className="table-scroll"><table><thead><tr><th>Assessment</th><th>Subject</th><th>Class</th><th>Questions</th><th>Duration</th><th>Status</th><th>Actions</th></tr></thead><tbody>{assessments.map((item) => <tr key={item.id}><td><b>{item.title}</b></td><td>{item.subject}</td><td>{item.board} · {item.class_level}</td><td>{item.question_count}</td><td>{item.duration_minutes} min</td><td><span className={`status-pill ${item.is_published ? "status-approved" : "status-pending"}`}>{item.is_published ? "Published" : "Draft"}</span></td><td><div className="row-actions"><button className="text-link" disabled={busy} onClick={() => editAssessment(item)}><Pencil size={14} /> Edit</button><button className="reject-button" disabled={busy} onClick={() => deleteAssessment(item)}><Trash2 size={14} /> Delete</button></div></td></tr>)}</tbody></table></div> : <EmptyState title="No assessments created" message="Create a test and assign it to one of your curriculum subjects." icon={<CircleHelp />} />}
     </section>
   </>;
 }

@@ -15,4 +15,5 @@ if (!process.env.DATABASE_URL) {
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.NODE_ENV === "production" ? { rejectUnauthorized: true } : false,
+  max: process.env.VERCEL ? 3 : 10,
 });

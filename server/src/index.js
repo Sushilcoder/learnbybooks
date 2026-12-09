@@ -7,8 +7,11 @@ import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
 import bcrypt from "bcryptjs";
 import multer from "multer";
+import { del, get } from "@vercel/blob";
+import { handleUpload } from "@vercel/blob/client";
 import { z } from "zod";
 import { createReadStream } from "node:fs";
+import { Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
 import { mkdir, stat, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -38,7 +41,7 @@ const authLimiter = rateLimit({
 });
 const uploadDirectory = fileURLToPath(new URL("../uploads/", import.meta.url));
 const frontendDirectory = fileURLToPath(new URL("../../client/dist/", import.meta.url));
-await mkdir(uploadDirectory, { recursive: true });
+if (!process.env.VERCEL) await mkdir(uploadDirectory, { recursive: true });
 const mediaUpload = multer({
   storage: multer.diskStorage({
     destination: uploadDirectory,
@@ -74,11 +77,52 @@ const mediaUpload = multer({
 app.disable("x-powered-by");
 app.use(helmet());
 app.use(cors({
-  origin: process.env.CLIENT_ORIGIN || "http://localhost:5173",
+  origin(origin, callback) {
+    const configuredOrigin = process.env.CLIENT_ORIGIN || "http://localhost:5173";
+    const deploymentOrigin = process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null;
+    callback(null, !origin || origin === configuredOrigin || origin === deploymentOrigin);
+  },
   credentials: true,
 }));
 app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());
+
+function mediaFileName(url) {
+  const match = /^\/api\/(?:media|public\/thumbnails)\/([0-9a-f-]{36}\.(?:mp4|webm|ogg|jpg|jpeg|png|webp))$/i.exec(url || "");
+  return match?.[1] || null;
+}
+
+async function removeStoredMedia(urls, message) {
+  const filenames = urls.map(mediaFileName).filter(Boolean);
+  const results = await Promise.allSettled(filenames.map((filename) => (
+    process.env.VERCEL
+      ? del(filename)
+      : unlink(path.join(uploadDirectory, filename))
+  )));
+  for (const result of results) {
+    if (result.status === "rejected" && result.reason.code !== "ENOENT") {
+      console.error(message, result.reason);
+    }
+  }
+}
+
+async function pipePrivateBlob(filename, req, res) {
+  const range = req.headers.range;
+  const blob = await get(filename, {
+    access: "private",
+    ...(range ? { headers: { range } } : {}),
+  });
+  if (!blob) return res.status(404).json({ error: "Lesson file is unavailable." });
+  const contentRange = blob.headers.get("content-range");
+  const contentLength = blob.headers.get("content-length");
+  res.status(contentRange ? 206 : 200);
+  res.setHeader("Content-Type", blob.blob.contentType);
+  res.setHeader("Accept-Ranges", "bytes");
+  res.setHeader("Cache-Control", "private, no-store");
+  if (contentRange) res.setHeader("Content-Range", contentRange);
+  if (contentLength) res.setHeader("Content-Length", contentLength);
+  return Readable.fromWeb(blob.stream).pipe(res);
+}
 
 function validate(schema, value) {
   const parsed = schema.safeParse(value);
@@ -427,7 +471,9 @@ app.post(
   "/api/admin/videos",
   requireAuth,
   requireRole("admin"),
-  mediaUpload.fields([{ name: "video", maxCount: 1 }, { name: "thumbnail", maxCount: 1 }]),
+  process.env.VERCEL
+    ? (_req, _res, next) => next()
+    : mediaUpload.fields([{ name: "video", maxCount: 1 }, { name: "thumbnail", maxCount: 1 }]),
   async (req, res, next) => {
     const files = req.files || {};
     const videoFile = files.video?.[0];
@@ -439,8 +485,14 @@ app.post(
         title: z.string().trim().min(2).max(180),
         description: z.string().trim().max(2000).default(""),
         instructorName: z.string().trim().max(180).default(""),
-        videoUrl: z.string().url().max(2000).optional().or(z.literal("")),
-        thumbnailUrl: z.string().url().max(2000).optional().or(z.literal("")),
+        videoUrl: z.union([
+          z.string().url().max(2000),
+          z.string().regex(/^\/api\/media\/[0-9a-f-]{36}\.(mp4|webm|ogg)$/i),
+        ]).optional().or(z.literal("")),
+        thumbnailUrl: z.union([
+          z.string().url().max(2000),
+          z.string().regex(/^\/api\/public\/thumbnails\/[0-9a-f-]{36}\.(jpg|jpeg|png|webp)$/i),
+        ]).optional().or(z.literal("")),
         durationSeconds: z.coerce.number().int().min(0).max(86400),
       }), req.body);
       const videoUrl = videoFile ? `/api/media/${videoFile.filename}` : input.videoUrl;
@@ -474,7 +526,7 @@ app.post(
       await logActivity(req.user.id, "created video", "video", result.rows[0].id);
       res.status(201).json({ video: result.rows[0] });
     } catch (error) {
-      if (!persisted) {
+      if (!persisted && !process.env.VERCEL) {
         const cleanup = await Promise.allSettled(
           [videoFile, thumbnailFile].filter(Boolean).map((file) => unlink(file.path)),
         );
@@ -489,14 +541,49 @@ app.post(
   },
 );
 
+app.post("/api/admin/blob-upload", requireAuth, requireRole("admin"), async (req, res) => {
+  const result = await handleUpload({
+    request: req,
+    body: req.body,
+    onBeforeGenerateToken: async (pathname, clientPayload) => {
+      const allowedTypes = clientPayload === "video"
+        ? ["video/mp4", "video/webm", "video/ogg"]
+        : clientPayload === "thumbnail"
+          ? ["image/jpeg", "image/png", "image/webp"]
+          : [];
+      const matchesType = allowedTypes.some((type) => {
+        const extension = type.split("/")[1].replace("jpeg", "jpg");
+        return pathname.toLowerCase().endsWith(`.${extension}`);
+      });
+      if (!matchesType || !/^[0-9a-f-]{36}\.(mp4|webm|ogg|jpg|png|webp)$/i.test(pathname)) {
+        const error = new Error("Unsupported upload file.");
+        error.status = 400;
+        throw error;
+      }
+      return {
+        allowedContentTypes: allowedTypes,
+        maximumSizeInBytes: clientPayload === "video" ? 500 * 1024 * 1024 : 10 * 1024 * 1024,
+        addRandomSuffix: false,
+      };
+    },
+  });
+  res.json(result);
+});
+
 app.patch("/api/admin/videos/:id", requireAuth, requireRole("admin"), async (req, res) => {
   const input = validate(z.object({
     topicId: z.coerce.number().int().positive(),
     title: z.string().trim().min(2).max(180),
     description: z.string().trim().max(2000).default(""),
     instructorName: z.string().trim().max(180).default(""),
-    videoUrl: z.string().url().max(2000).optional().or(z.literal("")),
-    thumbnailUrl: z.string().url().max(2000).optional().or(z.literal("")),
+    videoUrl: z.union([
+      z.string().url().max(2000),
+      z.string().regex(/^\/api\/media\/[0-9a-f-]{36}\.(mp4|webm|ogg)$/i),
+    ]).optional().or(z.literal("")),
+    thumbnailUrl: z.union([
+      z.string().url().max(2000),
+      z.string().regex(/^\/api\/public\/thumbnails\/[0-9a-f-]{36}\.(jpg|jpeg|png|webp)$/i),
+    ]).optional().or(z.literal("")),
     durationSeconds: z.coerce.number().int().min(0).max(86400),
     isPublished: z.boolean(),
   }), req.body);
@@ -534,15 +621,8 @@ app.patch("/api/admin/videos/:id", requireAuth, requireRole("admin"), async (req
     throw error;
   }
   const removedMedia = [result.rows[0].old_video_url, result.rows[0].old_thumbnail_url]
-    .filter((url) => typeof url === "string" && (url.startsWith("/api/media/") || url.startsWith("/api/public/thumbnails/")))
-    .filter((url) => url !== result.rows[0].video_url && url !== result.rows[0].thumbnail_url)
-    .map((url) => path.join(uploadDirectory, path.basename(url)));
-  const cleanup = await Promise.allSettled(removedMedia.map((filePath) => unlink(filePath)));
-  for (const outcome of cleanup) {
-    if (outcome.status === "rejected" && outcome.reason.code !== "ENOENT") {
-      console.error("Could not remove replaced video media.", outcome.reason);
-    }
-  }
+    .filter((url) => url !== result.rows[0].video_url && url !== result.rows[0].thumbnail_url);
+  await removeStoredMedia(removedMedia, "Could not remove replaced video media.");
   await logActivity(req.user.id, "updated video", "video", req.params.id);
   res.json({ video: result.rows[0] });
 });
@@ -551,7 +631,9 @@ app.post(
   "/api/admin/videos/:id/upload",
   requireAuth,
   requireRole("admin"),
-  mediaUpload.fields([{ name: "video", maxCount: 1 }, { name: "thumbnail", maxCount: 1 }]),
+  process.env.VERCEL
+    ? (_req, _res, next) => next()
+    : mediaUpload.fields([{ name: "video", maxCount: 1 }, { name: "thumbnail", maxCount: 1 }]),
   async (req, res, next) => {
     const files = req.files || {};
     const videoFile = files.video?.[0];
@@ -563,8 +645,14 @@ app.post(
         title: z.string().trim().min(2).max(180),
         description: z.string().trim().max(2000).default(""),
         instructorName: z.string().trim().max(180).default(""),
-        videoUrl: z.string().url().max(2000).optional().or(z.literal("")),
-        thumbnailUrl: z.string().url().max(2000).optional().or(z.literal("")),
+        videoUrl: z.union([
+          z.string().url().max(2000),
+          z.string().regex(/^\/api\/media\/[0-9a-f-]{36}\.(mp4|webm|ogg)$/i),
+        ]).optional().or(z.literal("")),
+        thumbnailUrl: z.union([
+          z.string().url().max(2000),
+          z.string().regex(/^\/api\/public\/thumbnails\/[0-9a-f-]{36}\.(jpg|jpeg|png|webp)$/i),
+        ]).optional().or(z.literal("")),
         durationSeconds: z.coerce.number().int().min(0).max(86400),
       }), req.body);
       if (!videoFile && !input.videoUrl && !thumbnailFile && !input.thumbnailUrl) {
@@ -611,25 +699,20 @@ app.post(
       }
       updated = true;
       const oldMedia = [result.rows[0].old_video_url, result.rows[0].old_thumbnail_url]
-        .filter((url) => typeof url === "string" && (url.startsWith("/api/media/") || url.startsWith("/api/public/thumbnails/")))
-        .filter((url) => url !== result.rows[0].video_url && url !== result.rows[0].thumbnail_url)
-        .map((url) => path.join(uploadDirectory, path.basename(url)));
-      const cleanup = await Promise.allSettled(oldMedia.map((filePath) => unlink(filePath)));
-      for (const outcome of cleanup) {
-        if (outcome.status === "rejected" && outcome.reason.code !== "ENOENT") {
-          console.error("Could not remove replaced video media.", outcome.reason);
-        }
-      }
+        .filter((url) => url !== result.rows[0].video_url && url !== result.rows[0].thumbnail_url);
+      await removeStoredMedia(oldMedia, "Could not remove replaced video media.");
       await logActivity(req.user.id, "replaced video media", "video", req.params.id);
       res.json({ video: { id: result.rows[0].id, title: result.rows[0].title, is_published: result.rows[0].is_published } });
     } catch (error) {
       if (!updated) {
-        const cleanup = await Promise.allSettled(
-          [videoFile, thumbnailFile].filter(Boolean).map((file) => unlink(file.path)),
-        );
-        for (const outcome of cleanup) {
-          if (outcome.status === "rejected" && outcome.reason.code !== "ENOENT") {
-            console.error("Could not remove an uncommitted media upload.", outcome.reason);
+        if (!process.env.VERCEL) {
+          const cleanup = await Promise.allSettled(
+            [videoFile, thumbnailFile].filter(Boolean).map((file) => unlink(file.path)),
+          );
+          for (const outcome of cleanup) {
+            if (outcome.status === "rejected" && outcome.reason.code !== "ENOENT") {
+              console.error("Could not remove an uncommitted media upload.", outcome.reason);
+            }
           }
         }
       }
@@ -644,15 +727,10 @@ app.delete("/api/admin/videos/:id", requireAuth, requireRole("admin"), async (re
     [req.params.id],
   );
   if (!result.rowCount) return res.status(404).json({ error: "Lesson not found." });
-  const mediaPaths = [result.rows[0].video_url, result.rows[0].thumbnail_url]
-    .filter((url) => typeof url === "string" && (url.startsWith("/api/media/") || url.startsWith("/api/public/thumbnails/")))
-    .map((url) => path.join(uploadDirectory, path.basename(url)));
-  const cleanup = await Promise.allSettled(mediaPaths.map((filePath) => unlink(filePath)));
-  for (const outcome of cleanup) {
-    if (outcome.status === "rejected" && outcome.reason.code !== "ENOENT") {
-      console.error("Could not remove deleted video media.", outcome.reason);
-    }
-  }
+  await removeStoredMedia(
+    [result.rows[0].video_url, result.rows[0].thumbnail_url],
+    "Could not remove deleted video media.",
+  );
   await logActivity(req.user.id, "deleted video", "video", req.params.id);
   res.status(204).end();
 });
@@ -668,6 +746,9 @@ app.get("/api/public/thumbnails/:filename", async (req, res) => {
     [publicUrl],
   );
   if (!result.rowCount) return res.status(404).end();
+  if (process.env.VERCEL) {
+    return pipePrivateBlob(filename, req, res);
+  }
   res.setHeader("Cache-Control", "public, max-age=3600");
   res.sendFile(path.join(uploadDirectory, filename));
 });
@@ -682,6 +763,10 @@ app.get("/api/admin/videos", requireAuth, requireRole("admin"), async (_req, res
      JOIN boards b ON b.id = s.board_id ORDER BY v.created_at DESC`,
   );
   res.json({ videos: result.rows });
+});
+
+app.get("/api/admin/media-config", requireAuth, requireRole("admin"), (_req, res) => {
+  res.json({ directUploads: Boolean(process.env.VERCEL) });
 });
 
 app.patch("/api/admin/videos/:id/publish", requireAuth, requireRole("admin"), async (req, res) => {
@@ -746,6 +831,9 @@ app.get("/api/media/:filename", requireAuth, async (req, res) => {
   }
   if (!allowed) return res.status(403).json({ error: "Your account cannot access this lesson." });
 
+  if (process.env.VERCEL) {
+    return pipePrivateBlob(filename, req, res);
+  }
   const filePath = path.join(uploadDirectory, filename);
   let fileInfo;
   try {
@@ -829,6 +917,83 @@ app.get("/api/admin/chapters/:chapterId/topics", requireAuth, requireRole("admin
   res.json({ topics: result.rows });
 });
 
+const assessmentQuestionSchema = z.object({
+  prompt: z.string().trim().min(2).max(2000),
+  questionType: z.enum(["mcq", "multiple_select", "true_false", "short_answer"]).default("mcq"),
+  choices: z.array(z.string().trim().min(1).max(500)).optional(),
+  correctChoice: z.coerce.number().int().min(0).max(3).nullable().optional(),
+  correctAnswerText: z.string().trim().max(2000).optional(),
+  correctChoices: z.array(z.coerce.number().int().min(0).max(3)).optional(),
+  marks: z.coerce.number().positive().max(100).default(1),
+});
+
+function validateAssessmentQuestions(questions) {
+  for (const [index, question] of questions.entries()) {
+    if (question.questionType === "mcq" || question.questionType === "true_false") {
+      if (!question.correctChoice && question.correctChoice !== 0) {
+        throw new Error(`Question ${index + 1} needs a correct answer.`);
+      }
+      if (!question.choices?.length) {
+        throw new Error(`Question ${index + 1} needs answer choices.`);
+      }
+    }
+    if (question.questionType === "multiple_select") {
+      if (!question.correctChoices?.length) {
+        throw new Error(`Question ${index + 1} needs at least one correct choice.`);
+      }
+      if (!question.choices?.length) {
+        throw new Error(`Question ${index + 1} needs answer choices.`);
+      }
+    }
+  }
+}
+
+async function updateAssessmentQuestions(client, assessmentId, questions) {
+  const existing = await client.query(
+    "SELECT id FROM assessment_questions WHERE assessment_id = $1 ORDER BY sort_order, id FOR UPDATE",
+    [assessmentId],
+  );
+  for (const [index, question] of questions.entries()) {
+    const correctAnswerText = question.questionType === "multiple_select"
+      ? JSON.stringify(question.correctChoices)
+      : question.correctAnswerText || null;
+    const values = [
+      assessmentId,
+      question.prompt,
+      question.choices ? JSON.stringify(question.choices) : null,
+      question.correctChoice ?? null,
+      correctAnswerText,
+      question.questionType,
+      question.marks,
+      index,
+    ];
+    if (index < existing.rows.length) {
+      await client.query(
+        `UPDATE assessment_questions
+         SET prompt = $2, choices = $3, correct_choice = $4, correct_answer_text = $5,
+             question_type = $6, marks = $7, sort_order = $8
+         WHERE assessment_id = $1 AND id = $9`,
+        [...values, existing.rows[index].id],
+      );
+    } else {
+      await client.query(
+        `INSERT INTO assessment_questions
+           (assessment_id, prompt, choices, correct_choice, correct_answer_text,
+            question_type, marks, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        values,
+      );
+    }
+  }
+  const removedIds = existing.rows.slice(questions.length).map((question) => question.id);
+  if (removedIds.length) {
+    await client.query(
+      "DELETE FROM assessment_questions WHERE assessment_id = $1 AND id = ANY($2::bigint[])",
+      [assessmentId, removedIds],
+    );
+  }
+}
+
 app.post("/api/admin/assessments", requireAuth, requireRole("admin"), async (req, res) => {
   const input = validate(z.object({
     subjectId: z.coerce.number().int().positive(),
@@ -841,16 +1006,9 @@ app.post("/api/admin/assessments", requireAuth, requireRole("admin"), async (req
     endsAt: z.string().datetime().nullable().optional(),
     resultReleaseAt: z.string().datetime().nullable().optional(),
     negativeMarks: z.coerce.number().min(0).max(100).default(0),
-    questions: z.array(z.object({
-      prompt: z.string().trim().min(2).max(2000),
-      questionType: z.enum(["mcq", "multiple_select", "true_false", "short_answer"]).default("mcq"),
-      choices: z.array(z.string().trim().min(1).max(500)).optional(),
-      correctChoice: z.coerce.number().int().min(0).max(3).nullable().optional(),
-      correctAnswerText: z.string().trim().max(2000).optional(),
-      correctChoices: z.array(z.coerce.number().int().min(0).max(3)).optional(),
-      marks: z.coerce.number().positive().max(100).default(1),
-    })).min(1).max(100),
+    questions: z.array(assessmentQuestionSchema).min(1).max(100),
   }), req.body);
+  validateAssessmentQuestions(input.questions);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -880,22 +1038,6 @@ app.post("/api/admin/assessments", requireAuth, requireRole("admin"), async (req
       return res.status(404).json({ error: "Subject not found." });
     }
     for (const [index, question] of input.questions.entries()) {
-      if (question.questionType === "mcq" || question.questionType === "true_false") {
-        if (!question.correctChoice && question.correctChoice !== 0) {
-          throw new Error(`Question ${index + 1} needs a correct answer.`);
-        }
-        if (!question.choices?.length) {
-          throw new Error(`Question ${index + 1} needs answer choices.`);
-        }
-      }
-      if (question.questionType === "multiple_select") {
-        if (!question.correctChoices?.length) {
-          throw new Error(`Question ${index + 1} needs at least one correct choice.`);
-        }
-        if (!question.choices?.length) {
-          throw new Error(`Question ${index + 1} needs answer choices.`);
-        }
-      }
       const correctAnswerText = question.questionType === "multiple_select"
         ? JSON.stringify(question.correctChoices)
         : question.correctAnswerText || null;
@@ -929,7 +1071,7 @@ app.post("/api/admin/assessments", requireAuth, requireRole("admin"), async (req
 
 app.get("/api/admin/assessments", requireAuth, requireRole("admin"), async (_req, res) => {
   const result = await pool.query(
-    `SELECT a.id, a.title, a.duration_minutes, a.is_published,
+    `SELECT a.id, a.subject_id, a.title, a.duration_minutes, a.is_published,
             s.name AS subject, s.class_level, b.name AS board,
             COUNT(q.id)::int AS question_count
      FROM assessments a JOIN subjects s ON s.id = a.subject_id
@@ -939,6 +1081,77 @@ app.get("/api/admin/assessments", requireAuth, requireRole("admin"), async (_req
      ORDER BY a.created_at DESC`,
   );
   res.json({ assessments: result.rows });
+});
+
+app.get("/api/admin/assessments/:id", requireAuth, requireRole("admin"), async (req, res) => {
+  const assessmentResult = await pool.query(
+    `SELECT id, subject_id, title, duration_minutes, is_published
+     FROM assessments WHERE id = $1`,
+    [req.params.id],
+  );
+  if (!assessmentResult.rowCount) return res.status(404).json({ error: "Assessment not found." });
+  const questionsResult = await pool.query(
+    `SELECT prompt, choices, correct_choice, correct_answer_text, question_type, marks
+     FROM assessment_questions WHERE assessment_id = $1 ORDER BY sort_order, id`,
+    [req.params.id],
+  );
+  const questions = questionsResult.rows.map((question) => ({
+    prompt: question.prompt,
+    choices: question.choices || [],
+    correctChoice: question.correct_choice ?? 0,
+    correctChoices: question.question_type === "multiple_select"
+      ? JSON.parse(question.correct_answer_text || "[]")
+      : [],
+    correctAnswerText: question.question_type === "multiple_select" ? "" : question.correct_answer_text || "",
+    questionType: question.question_type,
+    marks: Number(question.marks),
+  }));
+  res.json({ assessment: assessmentResult.rows[0], questions });
+});
+
+app.put("/api/admin/assessments/:id", requireAuth, requireRole("admin"), async (req, res) => {
+  const input = validate(z.object({
+    subjectId: z.coerce.number().int().positive(),
+    title: z.string().trim().min(2).max(180),
+    durationMinutes: z.coerce.number().int().min(1).max(600),
+    isPublished: z.boolean(),
+    questions: z.array(assessmentQuestionSchema).min(1).max(100),
+  }), req.body);
+  validateAssessmentQuestions(input.questions);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await client.query(
+      `UPDATE assessments
+       SET subject_id = $1, title = $2, duration_minutes = $3, is_published = $4
+       WHERE id = $5 AND EXISTS (SELECT 1 FROM subjects WHERE id = $1)
+       RETURNING id, subject_id, title, duration_minutes, is_published`,
+      [input.subjectId, input.title, input.durationMinutes, input.isPublished, req.params.id],
+    );
+    if (!result.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Assessment or subject not found." });
+    }
+    await updateAssessmentQuestions(client, req.params.id, input.questions);
+    await client.query("COMMIT");
+    await logActivity(req.user.id, "updated assessment", "assessment", req.params.id);
+    res.json({ assessment: result.rows[0] });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+});
+
+app.delete("/api/admin/assessments/:id", requireAuth, requireRole("admin"), async (req, res) => {
+  const result = await pool.query(
+    "DELETE FROM assessments WHERE id = $1 RETURNING id",
+    [req.params.id],
+  );
+  if (!result.rowCount) return res.status(404).json({ error: "Assessment not found." });
+  await logActivity(req.user.id, "deleted assessment", "assessment", req.params.id);
+  res.status(204).end();
 });
 
 app.post("/api/admin/plans", requireAuth, requireRole("admin"), async (req, res) => {
@@ -1758,18 +1971,21 @@ app.use((error, _req, res, _next) => {
   });
 });
 
-if (existsSync(path.join(frontendDirectory, "index.html"))) {
+if (!process.env.VERCEL && existsSync(path.join(frontendDirectory, "index.html"))) {
   app.use(express.static(frontendDirectory));
   app.get(/.*/, (_req, res) => res.sendFile(path.join(frontendDirectory, "index.html")));
 }
 
-const server = app.listen(port, () => console.log(`Learn Beyond Books API listening on http://localhost:${port}`));
+export default app;
 
-for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.on(signal, () => {
-    server.close(async () => {
-      await pool.end();
-      process.exit(0);
+if (!process.env.VERCEL) {
+  const server = app.listen(port, () => console.log(`Learn Beyond Books API listening on http://localhost:${port}`));
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.on(signal, () => {
+      server.close(async () => {
+        await pool.end();
+        process.exit(0);
+      });
     });
-  });
+  }
 }
